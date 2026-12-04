@@ -1,0 +1,24 @@
+# Environments
+venv/
+.venv/
+__pycache__/
+*.pyc
+.env
+
+# Data, features, trained models and app uploads (too large for git)
+data/
+features/
+models/
+uploads/
+*.mp4
+*.avi
+*.wav
+*.npy
+*.npz
+*.h5
+*.keras
+*.pt
+
+# Logs and run output
+*.log
+results/latency.json

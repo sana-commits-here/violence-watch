@@ -1,0 +1,34 @@
+{% extends "layout.html" %}
+{% block content %}
+<div class="card">
+    <h2>📁 Video Upload</h2>
+    <p>Analyse pre-recorded footage, one 3-second segment at a time.</p>
+    <form action="/upload" method="post" enctype="multipart/form-data">
+        <input type="file" name="file" accept="video/*" required>
+        <br><br>
+        <button type="submit" class="btn">Start Analysis</button>
+    </form>
+
+    {% if error %}
+    <div class="result-box danger">{{ error }}</div>
+    {% endif %}
+
+    {% if worst %}
+    <div class="result-box {% if worst.violent %}danger{% else %}success{% endif %}">
+        VERDICT: {% if worst.violent %}Possible violence{% else %}Normal{% endif %}<br>
+        Highest violence probability: {{ worst.prob }}% ({{ '%.0f' % worst.start }}–{{ '%.0f' % worst.end }} s)
+    </div>
+    <table style="margin: 16px auto; border-collapse: collapse; font-size: 0.9em;">
+        <tr><th style="padding: 4px 10px;">Segment</th><th style="padding: 4px 10px;">Violence</th><th style="padding: 4px 10px;">Model</th></tr>
+        {% for r in rows %}
+        <tr>
+            <td style="padding: 4px 10px;">{{ '%.1f' % r.start }}–{{ '%.1f' % r.end }} s</td>
+            <td style="padding: 4px 10px; color: {% if r.violent %}#e74c3c{% else %}#2ecc71{% endif %};">{{ r.prob }}%</td>
+            <td style="padding: 4px 10px; color: #aaa;">{{ r.model }}</td>
+        </tr>
+        {% endfor %}
+    </table>
+    <p style="color: #888; font-size: 0.85em;">A prediction is a prompt for a person to review the footage, not a finding of violence.</p>
+    {% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,13 @@
+{% extends "layout.html" %}
+{% block content %}
+<div class="card">
+    <h1>🛡️ Violence Watch</h1>
+    <p>Multimodal violence detection: YOLOv8-Pose + MFCC audio + LSTM</p>
+    <hr style="border: 0; border-top: 1px solid #333; margin: 20px 0;">
+    <div style="text-align: left; display: inline-block;">
+        <p>✅ <b>Video Upload:</b> pose + audio model for clips with sound, pose-only for silent clips.</p>
+        <p>✅ <b>Audio Analysis:</b> audio-only model.</p>
+        <p>✅ <b>Live Monitoring:</b> webcam with the pose-only model.</p>
+    </div>
+</div>
+{% endblock %}

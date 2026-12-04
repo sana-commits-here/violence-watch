@@ -1,0 +1,47 @@
+{% extends "layout.html" %}
+{% block content %}
+<div class="card">
+    <h2>🔊 Audio Analysis</h2>
+    <p>Upload an audio or video file; the audio-only model checks its soundtrack.</p>
+    
+    <input type="file" id="audioFile" accept="audio/*,video/*">
+    <br><br>
+    <button onclick="uploadAudio()" class="btn">Analyze Sound</button>
+
+    <div id="result" class="result-box" style="display: none;">
+        <h3 id="verdict"></h3>
+        <p>Model Confidence: <span id="confidence"></span></p>
+    </div>
+</div>
+
+<script>
+    async function uploadAudio() {
+        const fileInput = document.getElementById('audioFile');
+        const resultDiv = document.getElementById('result');
+        if (!fileInput.files[0]) return alert("Please select a file!");
+
+        const formData = new FormData();
+        formData.append('file', fileInput.files[0]);
+        
+        resultDiv.style.display = 'none';
+
+        try {
+            const response = await fetch('/predict_audio', { method: 'POST', body: formData });
+            const data = await response.json();
+
+            resultDiv.style.display = 'block';
+            if (data.error) {
+                document.getElementById('verdict').innerText = data.error;
+                document.getElementById('confidence').innerText = '-';
+                resultDiv.className = 'result-box danger';
+                return;
+            }
+            document.getElementById('verdict').innerText = data.verdict;
+            document.getElementById('confidence').innerText = data.confidence;
+            resultDiv.className = 'result-box ' + (data.is_violent ? 'danger' : 'success');
+        } catch (error) {
+            alert("Analysis failed. Check console.");
+        }
+    }
+</script>
+{% endblock %}

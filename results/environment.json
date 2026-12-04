@@ -1,0 +1,233 @@
+{
+ "hardware": {
+  "cpu": "AMD64 Family 25 Model 80 Stepping 0, AuthenticAMD",
+  "gpu": "NVIDIA GeForce RTX 2050",
+  "ram_gb": 7.4
+ },
+ "software": {
+  "os": "Windows-10-10.0.26200-SP0",
+  "python": "3.11.9",
+  "libraries": {
+   "tensorflow": "2.20.0",
+   "keras": "3.15.1",
+   "ultralytics": "8.4.226",
+   "torch": "2.11.0+cu128",
+   "opencv-python": "5.1.0.95",
+   "librosa": "0.11.0",
+   "numpy": "2.1.3",
+   "scikit-learn": "1.9.1",
+   "flask": "3.1.3"
+  }
+ },
+ "pose_model": {
+  "checkpoint": "yolov8n-pose.pt",
+  "sha256": "c6fa93dd1ee4a2c18c900a45c1d864a1c6f7aba75d84f91648a30b7fb641d212",
+  "image_size": 640,
+  "keypoints": 17,
+  "coordinates": "normalised to [0, 1] by frame size"
+ },
+ "audio": {
+  "sample_rate": 16000,
+  "n_mfcc": 40,
+  "n_fft": 512,
+  "hop_length": 160,
+  "decoder": "ffmpeg, mono"
+ },
+ "sampling": {
+  "time_steps": 30,
+  "segment_seconds": 3.0,
+  "max_segments_per_video": 1
+ },
+ "dataset": {
+  "videos_found": 2000,
+  "videos_used": 2000,
+  "segments": 2000,
+  "segments_by_class": {
+   "NonViolence": 1000,
+   "Violence": 1000
+  },
+  "segments_with_audio_by_class": {
+   "NonViolence": 193,
+   "Violence": 699
+  },
+  "segment_seconds": 3.0,
+  "max_segments_per_video": 1,
+  "time_steps": 30,
+  "pose_checkpoint": "yolov8n-pose.pt"
+ },
+ "split": {
+  "train_videos": 1440,
+  "val_videos": 160,
+  "test_videos": 400,
+  "test_size": 0.2,
+  "val_size_of_train": 0.1,
+  "random_state": 42,
+  "grouped_by": "video",
+  "stratified": true
+ },
+ "training": {
+  "video_audio": {
+   "modality": "video",
+   "subset": "audio",
+   "input_shape": [
+    30,
+    51
+   ],
+   "train_samples": 630,
+   "val_samples": 72,
+   "train_by_class": {
+    "NonViolence": 134,
+    "Violence": 496
+   },
+   "val_by_class": {
+    "NonViolence": 18,
+    "Violence": 54
+   },
+   "class_weights": {
+    "0": 2.3507462686567164,
+    "1": 0.6350806451612904
+   },
+   "epochs_max": 50,
+   "epochs_run": 19,
+   "best_epoch": 11,
+   "batch_size": 32,
+   "learning_rate": 0.001,
+   "optimizer": "Adam",
+   "loss": "categorical_crossentropy",
+   "early_stopping": {
+    "monitor": "val_loss",
+    "patience": 8,
+    "restore_best_weights": true
+   },
+   "seed": 42,
+   "train_seconds": 16.1,
+   "tensorflow": "2.20.0",
+   "python": "3.11.9"
+  },
+  "audio_audio": {
+   "modality": "audio",
+   "subset": "audio",
+   "input_shape": [
+    30,
+    40
+   ],
+   "train_samples": 630,
+   "val_samples": 72,
+   "train_by_class": {
+    "NonViolence": 134,
+    "Violence": 496
+   },
+   "val_by_class": {
+    "NonViolence": 18,
+    "Violence": 54
+   },
+   "class_weights": {
+    "0": 2.3507462686567164,
+    "1": 0.6350806451612904
+   },
+   "epochs_max": 50,
+   "epochs_run": 15,
+   "best_epoch": 7,
+   "batch_size": 32,
+   "learning_rate": 0.001,
+   "optimizer": "Adam",
+   "loss": "categorical_crossentropy",
+   "early_stopping": {
+    "monitor": "val_loss",
+    "patience": 8,
+    "restore_best_weights": true
+   },
+   "seed": 42,
+   "train_seconds": 12.9,
+   "tensorflow": "2.20.0",
+   "python": "3.11.9"
+  },
+  "multimodal_audio": {
+   "modality": "multimodal",
+   "subset": "audio",
+   "input_shape": [
+    30,
+    91
+   ],
+   "train_samples": 630,
+   "val_samples": 72,
+   "train_by_class": {
+    "NonViolence": 134,
+    "Violence": 496
+   },
+   "val_by_class": {
+    "NonViolence": 18,
+    "Violence": 54
+   },
+   "class_weights": {
+    "0": 2.3507462686567164,
+    "1": 0.6350806451612904
+   },
+   "epochs_max": 50,
+   "epochs_run": 18,
+   "best_epoch": 10,
+   "batch_size": 32,
+   "learning_rate": 0.001,
+   "optimizer": "Adam",
+   "loss": "categorical_crossentropy",
+   "early_stopping": {
+    "monitor": "val_loss",
+    "patience": 8,
+    "restore_best_weights": true
+   },
+   "seed": 42,
+   "train_seconds": 14.3,
+   "tensorflow": "2.20.0",
+   "python": "3.11.9"
+  },
+  "video_all": {
+   "modality": "video",
+   "subset": "all",
+   "input_shape": [
+    30,
+    51
+   ],
+   "train_samples": 1440,
+   "val_samples": 160,
+   "train_by_class": {
+    "NonViolence": 720,
+    "Violence": 720
+   },
+   "val_by_class": {
+    "NonViolence": 80,
+    "Violence": 80
+   },
+   "class_weights": {
+    "0": 1.0,
+    "1": 1.0
+   },
+   "epochs_max": 50,
+   "epochs_run": 11,
+   "best_epoch": 3,
+   "batch_size": 32,
+   "learning_rate": 0.001,
+   "optimizer": "Adam",
+   "loss": "categorical_crossentropy",
+   "early_stopping": {
+    "monitor": "val_loss",
+    "patience": 8,
+    "restore_best_weights": true
+   },
+   "seed": 42,
+   "train_seconds": 15.0,
+   "tensorflow": "2.20.0",
+   "python": "3.11.9"
+  }
+ },
+ "inference": {
+  "hardware": {
+   "platform": "Windows-10-10.0.26200-SP0",
+   "processor": "AMD64 Family 25 Model 80 Stepping 0, AuthenticAMD",
+   "python": "3.11.9",
+   "yolo_device": "NVIDIA GeForce RTX 2050",
+   "tensorflow_device": "CPU"
+  },
+  "videos_timed": 50,
+  "procedure": "one 30-step segment per held-out test video, after warm-up; time.perf_counter around each stage"
+ }
+}

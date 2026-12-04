@@ -1,0 +1,13 @@
+{% extends "layout.html" %}
+{% block content %}
+<div class="card" style="width: 700px;">
+    <h2>🔴 Live Monitoring</h2>
+    {% if ready %}
+    <p>Pose-only model over the last 3 seconds, updated twice a second.</p>
+    <img src="{{ url_for('video_feed') }}" style="width: 100%; border-radius: 8px; border: 2px solid #333;">
+    <p style="color: #888; font-size: 0.9em; margin-top: 10px;">Live audio is not used yet: the multimodal model needs synchronised microphone input, which is future work.</p>
+    {% else %}
+    <div class="result-box danger">The pose-only model (models/video_all.keras) has not been trained. Run train.py first.</div>
+    {% endif %}
+</div>
+{% endblock %}

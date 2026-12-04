@@ -1,0 +1,6 @@
+label,n,accuracy,precision,recall,f1,balanced_accuracy
+Video-only (pose),190,90.00,90.12,97.99,93.89,79.48
+Audio-only (MFCC),190,86.84,88.27,95.97,91.96,74.82
+Multimodal (pose + MFCC),190,93.16,95.33,95.97,95.65,89.45
+"Video-only (pose), all clips",400,86.00,81.03,94.00,87.04,86.00
+"Audio-only (RAVDESS emotion proxy, separate data)",288,72.22,70.59,52.17,60.00,68.86

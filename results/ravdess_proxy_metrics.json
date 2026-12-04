@@ -1,0 +1,24 @@
+{
+ "n": 288,
+ "n_violence": 115,
+ "n_nonviolence": 173,
+ "accuracy": 0.7222222222222222,
+ "balanced_accuracy": 0.6886152299572756,
+ "precision": 0.7058823529411765,
+ "recall": 0.5217391304347826,
+ "f1": 0.6,
+ "tp": 60,
+ "tn": 148,
+ "fp": 25,
+ "fn": 55,
+ "modality": "audio",
+ "subset": "ravdess",
+ "emotions": [
+  "05",
+  "06",
+  "08"
+ ],
+ "train_samples": 1036,
+ "val_samples": 116,
+ "test_samples": 288
+}
