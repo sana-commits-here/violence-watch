@@ -181,6 +181,16 @@ class Segment:
         return np.concatenate([self.pose, self.audio], axis=1)
 
 
+def audio_summary(seq: np.ndarray) -> np.ndarray:
+    """Fixed-length summary of (n, 30, 40) MFCC sequences for the audio page's
+    random forest: per-coefficient mean, std, min, max and mean absolute change."""
+    seq = np.asarray(seq, dtype=np.float32)
+    if seq.ndim == 2:
+        seq = seq[None]
+    change = np.abs(np.diff(seq, axis=1)).mean(axis=1)
+    return np.concatenate([seq.mean(1), seq.std(1), seq.min(1), seq.max(1), change], axis=1)
+
+
 def extract_segments(path: str, pose: PoseExtractor,
                      segment_seconds: float = C.SEGMENT_SECONDS,
                      max_segments: int | None = C.MAX_SEGMENTS_PER_VIDEO,

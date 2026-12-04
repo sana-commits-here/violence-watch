@@ -1,34 +1,140 @@
 {% extends "layout.html" %}
+{% block title %}Video analysis · Violence Watch{% endblock %}
 {% block content %}
-<div class="card">
-    <h2>📁 Video Upload</h2>
-    <p>Analyse pre-recorded footage, one 3-second segment at a time.</p>
-    <form action="/upload" method="post" enctype="multipart/form-data">
-        <input type="file" name="file" accept="video/*" required>
-        <br><br>
-        <button type="submit" class="btn">Start Analysis</button>
-    </form>
-
-    {% if error %}
-    <div class="result-box danger">{{ error }}</div>
-    {% endif %}
-
-    {% if worst %}
-    <div class="result-box {% if worst.violent %}danger{% else %}success{% endif %}">
-        VERDICT: {% if worst.violent %}Possible violence{% else %}Normal{% endif %}<br>
-        Highest violence probability: {{ worst.prob }}% ({{ '%.0f' % worst.start }}–{{ '%.0f' % worst.end }} s)
-    </div>
-    <table style="margin: 16px auto; border-collapse: collapse; font-size: 0.9em;">
-        <tr><th style="padding: 4px 10px;">Segment</th><th style="padding: 4px 10px;">Violence</th><th style="padding: 4px 10px;">Model</th></tr>
-        {% for r in rows %}
-        <tr>
-            <td style="padding: 4px 10px;">{{ '%.1f' % r.start }}–{{ '%.1f' % r.end }} s</td>
-            <td style="padding: 4px 10px; color: {% if r.violent %}#e74c3c{% else %}#2ecc71{% endif %};">{{ r.prob }}%</td>
-            <td style="padding: 4px 10px; color: #aaa;">{{ r.model }}</td>
-        </tr>
-        {% endfor %}
-    </table>
-    <p style="color: #888; font-size: 0.85em;">A prediction is a prompt for a person to review the footage, not a finding of violence.</p>
-    {% endif %}
+<div class="page-head">
+    <h1>Video analysis</h1>
+    <p>Each 3-second segment is scored with pose + audio when it has sound, and pose only when it doesn't (the first 60 s of the file).</p>
 </div>
+
+<div class="grid grid-2">
+    <div class="stack">
+        <label class="drop card" id="drop">
+            <input type="file" accept="video/*">
+            <div class="big">🎞️</div>
+            <div><b>Drop a video here</b> or click to choose one</div>
+            <div class="muted small">MP4, AVI, MOV… processed locally, deleted after analysis</div>
+            <div class="file"></div>
+        </label>
+
+        <div class="card stack hidden" id="busy">
+            <div class="steps"><span id="st1" class="on">1 · Uploading</span><span id="st2">2 · Pose + sound features</span><span id="st3">3 · Scoring</span></div>
+            <div class="progress" id="bar"><div></div></div>
+            <div class="muted small" id="busyText">Uploading…</div>
+        </div>
+
+        <div class="verdict hidden" id="verdict"><span class="badge"></span><div><div class="title"></div><div class="muted small sub"></div></div><span class="big-num"></span></div>
+
+        <div class="card hidden" id="playerCard">
+            <video id="player" class="media" controls playsinline></video>
+            <div class="timeline" id="timeline" aria-label="Violence probability per segment"></div>
+            <div class="axis"><span>0:00</span><span id="axisEnd"></span></div>
+            <div class="legend" style="margin-top:10px;">
+                <span><i style="background:var(--good)"></i>below 50%</span>
+                <span><i style="background:var(--warning)"></i>50–85%</span>
+                <span><i style="background:var(--critical)"></i>85%+ (alert)</span>
+                <span class="muted">Click a bar to jump there.</span>
+            </div>
+        </div>
+    </div>
+
+    <div class="stack">
+        <div class="card" style="text-align:center;">
+            <h3 style="text-align:left;">Now playing</h3>
+            <div class="gauge" id="gauge"></div>
+            <div class="muted small" id="nowText" style="margin-top:8px;">Analyse a video to see each segment's score here as it plays.</div>
+        </div>
+        <div class="card hidden" id="summary">
+            <h3>Summary</h3>
+            <div class="kv" id="kv"></div>
+            <details style="margin-top:14px;"><summary>All segments</summary>
+                <table class="data"><thead><tr><th>Segment</th><th>Violence</th><th>Model</th></tr></thead><tbody id="rows"></tbody></table>
+            </details>
+        </div>
+        <p class="note">A high score is a prompt for a person to review the footage, not a finding of violence.</p>
+    </div>
+</div>
+
+{% if error %}<script>document.addEventListener("DOMContentLoaded", () => showError({{ error|tojson }}));</script>{% endif %}
+<script>
+const $ = id => document.getElementById(id);
+const gauge = VW.gauge($("gauge"));
+let setTime = null, objectUrl = null;
+
+function showError(msg) {
+    const v = $("verdict");
+    v.className = "verdict err";
+    v.querySelector(".badge").textContent = "⚠️";
+    v.querySelector(".title").textContent = "Could not analyse this file";
+    v.querySelector(".sub").textContent = msg;
+    v.querySelector(".big-num").textContent = "";
+}
+
+function step(n, text) {
+    [1, 2, 3].forEach(i => $("st" + i).className = i < n ? "done" : i === n ? "on" : "");
+    $("busyText").textContent = text;
+}
+
+VW.dropzone($("drop"), async file => {
+    $("verdict").classList.add("hidden");
+    $("summary").classList.add("hidden");
+    $("playerCard").classList.add("hidden");
+    $("busy").classList.remove("hidden");
+    $("bar").classList.remove("indeterminate");
+    step(1, "Uploading…");
+    const t0 = performance.now();
+    let data;
+    try {
+        data = await VW.upload("/upload", file, f => {
+            $("bar").firstElementChild.style.width = (f * 100) + "%";
+            if (f >= 1) { $("bar").classList.add("indeterminate"); step(2, "Finding people and reading the soundtrack… this takes a few seconds per minute of video."); }
+        });
+    } catch (e) { data = { error: e.message }; }
+    $("busy").classList.add("hidden");
+    if (data.error) { showError(data.error); return; }
+    step(3, "");
+    render(file, data, (performance.now() - t0) / 1000);
+});
+
+function render(file, data, secs) {
+    const w = data.windows, worst = data.worst;
+    const violent = worst.p >= 0.5;
+    const v = $("verdict");
+    v.className = "verdict " + (violent ? "bad" : "ok");
+    v.querySelector(".badge").textContent = violent ? "🚨" : "✅";
+    v.querySelector(".title").textContent = violent ? "Possible violence — review this footage" : "No violence detected";
+    v.querySelector(".sub").textContent = `Highest score at ${VW.fmtTime(worst.start)}–${VW.fmtTime(worst.end)} (${worst.model})`;
+    v.querySelector(".big-num").textContent = Math.round(worst.p * 100) + "%";
+
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+    objectUrl = URL.createObjectURL(file);
+    const player = $("player");
+    player.src = objectUrl;
+    $("playerCard").classList.remove("hidden");
+    const end = w[w.length - 1].end;
+    $("axisEnd").textContent = VW.fmtTime(end);
+    setTime = VW.timeline($("timeline"), w, end, t => { player.currentTime = t + 0.01; player.play(); });
+    const update = () => {
+        const cur = setTime(player.currentTime);
+        gauge(cur ? cur.p : null);
+        $("nowText").innerHTML = cur ? `<b>${cur.p >= 0.85 ? "Alert level" : cur.p >= 0.5 ? "Over the decision line" : "Normal"}</b><br>segment ${VW.fmtTime(cur.start)}–${VW.fmtTime(cur.end)} · ${cur.model}`
+                                     : "Past the analysed part of the video.";
+    };
+    player.ontimeupdate = update;
+    player.onseeked = update;
+    // Jump straight to the most violent-looking segment.
+    player.onloadedmetadata = () => { player.currentTime = worst.start + 0.01; update(); };
+
+    const flagged = w.filter(x => x.p >= 0.5).length, alerts = w.filter(x => x.p >= 0.85).length;
+    $("kv").innerHTML = `<span>Segments scored</span><span>${w.length}</span>
+        <span>Over 50%</span><span>${flagged}</span>
+        <span>Alert level (85%+)</span><span>${alerts}</span>
+        <span>With sound (pose + audio)</span><span>${data.with_audio}</span>
+        <span>Analysis time</span><span>${secs.toFixed(1)} s</span>`;
+    $("rows").innerHTML = w.map(x => `<tr data-t="${x.start}" style="cursor:pointer"><td>${VW.fmtTime(x.start)}–${VW.fmtTime(x.end)}</td>
+        <td><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${VW.probColor(x.p)};margin-right:6px"></span>${(x.p * 100).toFixed(1)}%</td>
+        <td class="muted">${x.model}</td></tr>`).join("");
+    $("rows").querySelectorAll("tr").forEach(tr => tr.onclick = () => { player.currentTime = +tr.dataset.t + 0.01; player.play(); });
+    $("summary").classList.remove("hidden");
+}
+</script>
 {% endblock %}

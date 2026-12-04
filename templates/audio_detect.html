@@ -1,47 +1,133 @@
 {% extends "layout.html" %}
+{% block title %}Audio analysis · Violence Watch{% endblock %}
 {% block content %}
-<div class="card">
-    <h2>🔊 Audio Analysis</h2>
-    <p>Upload an audio or video file; the audio-only model checks its soundtrack.</p>
-    
-    <input type="file" id="audioFile" accept="audio/*,video/*">
-    <br><br>
-    <button onclick="uploadAudio()" class="btn">Analyze Sound</button>
+<div class="page-head">
+    <h1>Audio analysis</h1>
+    <p>Sound only. The soundtrack is scored in 3-second windows every 0.5 s (the first two minutes), and the verdict is their average.
+        Sound alone is the least reliable signal: loud shouting, crowds or music can be flagged.</p>
+</div>
 
-    <div id="result" class="result-box" style="display: none;">
-        <h3 id="verdict"></h3>
-        <p>Model Confidence: <span id="confidence"></span></p>
+<div class="grid grid-2">
+    <div class="stack">
+        <label class="drop card" id="drop">
+            <input type="file" accept="audio/*,video/*">
+            <div class="big">🔊</div>
+            <div><b>Drop an audio or video file</b> or click to choose one</div>
+            <div class="muted small">WAV, MP3, M4A, MP4… only the sound is used</div>
+            <div class="file"></div>
+        </label>
+
+        <div class="card stack hidden" id="busy">
+            <div class="progress" id="bar"><div></div></div>
+            <div class="muted small" id="busyText">Uploading…</div>
+        </div>
+
+        <div class="verdict hidden" id="verdict"><span class="badge"></span><div><div class="title"></div><div class="muted small sub"></div></div><span class="big-num"></span></div>
+
+        <div class="card hidden" id="playerCard">
+            <div id="mediaHolder"></div>
+            <h3 style="margin-top:16px;">Violence probability over time</h3>
+            <div class="timeline" id="timeline" style="height:90px;"></div>
+            <div class="axis"><span>0:00</span><span id="axisEnd"></span></div>
+            <div class="legend" style="margin-top:10px;">
+                <span><i style="background:var(--good)"></i>below 50%</span>
+                <span><i style="background:var(--warning)"></i>50–85%</span>
+                <span><i style="background:var(--critical)"></i>85%+</span>
+                <span class="muted">Each bar is the 3 s window centred there; gaps are silence. Click to listen.</span>
+            </div>
+        </div>
+    </div>
+
+    <div class="stack">
+        <div class="card" style="text-align:center;">
+            <h3 style="text-align:left;">Now playing</h3>
+            <div class="gauge" id="gauge"></div>
+            <div class="muted small" id="nowText" style="margin-top:8px;">Analyse a file to follow its score while it plays.</div>
+        </div>
+        <div class="card hidden" id="summary">
+            <h3>Summary</h3>
+            <div class="kv" id="kv"></div>
+        </div>
     </div>
 </div>
 
 <script>
-    async function uploadAudio() {
-        const fileInput = document.getElementById('audioFile');
-        const resultDiv = document.getElementById('result');
-        if (!fileInput.files[0]) return alert("Please select a file!");
+const $ = id => document.getElementById(id);
+const gauge = VW.gauge($("gauge"));
+let objectUrl = null;
 
-        const formData = new FormData();
-        formData.append('file', fileInput.files[0]);
-        
-        resultDiv.style.display = 'none';
+function showError(msg) {
+    const v = $("verdict");
+    v.className = "verdict err";
+    v.querySelector(".badge").textContent = "⚠️";
+    v.querySelector(".title").textContent = "Could not analyse this file";
+    v.querySelector(".sub").textContent = msg;
+    v.querySelector(".big-num").textContent = "";
+}
 
-        try {
-            const response = await fetch('/predict_audio', { method: 'POST', body: formData });
-            const data = await response.json();
+VW.dropzone($("drop"), async file => {
+    ["verdict", "summary", "playerCard"].forEach(id => $(id).classList.add("hidden"));
+    $("busy").classList.remove("hidden");
+    $("bar").classList.remove("indeterminate");
+    $("busyText").textContent = "Uploading…";
+    let data;
+    try {
+        data = await VW.upload("/predict_audio", file, f => {
+            $("bar").firstElementChild.style.width = (f * 100) + "%";
+            if (f >= 1) { $("bar").classList.add("indeterminate"); $("busyText").textContent = "Reading the soundtrack and scoring each window…"; }
+        });
+    } catch (e) { data = { error: e.message }; }
+    $("busy").classList.add("hidden");
+    if (data.error) { showError(data.error); return; }
+    render(file, data);
+});
 
-            resultDiv.style.display = 'block';
-            if (data.error) {
-                document.getElementById('verdict').innerText = data.error;
-                document.getElementById('confidence').innerText = '-';
-                resultDiv.className = 'result-box danger';
-                return;
-            }
-            document.getElementById('verdict').innerText = data.verdict;
-            document.getElementById('confidence').innerText = data.confidence;
-            resultDiv.className = 'result-box ' + (data.is_violent ? 'danger' : 'success');
-        } catch (error) {
-            alert("Analysis failed. Check console.");
-        }
-    }
+function render(file, data) {
+    const p = data.probability, violent = p >= 0.5;
+    const v = $("verdict");
+    v.className = "verdict " + (violent ? "bad" : "ok");
+    v.querySelector(".badge").textContent = violent ? "🚨" : "✅";
+    v.querySelector(".title").textContent = violent ? "Sounds like possible violence" : "Sounds normal";
+    v.querySelector(".sub").textContent = `Average over ${data.segments} windows with sound · loudest-scoring window ${data.peak}`;
+    v.querySelector(".big-num").textContent = Math.round(p * 100) + "%";
+
+    // Bars: one per window, drawn 0.5 s wide at the window's centre.
+    const step = 0.5;
+    const bins = data.windows.map(w => {
+        const c = (w.start + w.end) / 2;
+        return { start: c - step / 2, end: c + step / 2, p: w.p, seek: w.start,
+                 label: `${VW.fmtTime(w.start)}–${VW.fmtTime(w.end)} window` };
+    });
+
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+    objectUrl = URL.createObjectURL(file);
+    const isVideo = file.type.startsWith("video/");
+    const media = document.createElement(isVideo ? "video" : "audio");
+    media.controls = true;
+    media.className = isVideo ? "media" : "";
+    media.style.width = "100%";
+    media.src = objectUrl;
+    $("mediaHolder").replaceChildren(media);
+    $("playerCard").classList.remove("hidden");
+    $("axisEnd").textContent = VW.fmtTime(data.duration);
+    const setTime = VW.timeline($("timeline"), bins, data.duration, t => { media.currentTime = t; media.play(); });
+    const update = () => {
+        const cur = setTime(media.currentTime);
+        gauge(cur ? cur.p : null);
+        $("nowText").innerHTML = cur ? `<b>${cur.p >= 0.85 ? "Alert level" : cur.p >= 0.5 ? "Over the decision line" : "Normal"}</b><br>${cur.label}`
+                                     : "Silence or outside the analysed part.";
+    };
+    media.ontimeupdate = update;
+    media.onseeked = update;
+    update();
+
+    const over = data.windows.filter(w => w.p >= 0.5).length;
+    $("kv").innerHTML = `<span>Length</span><span>${VW.fmtTime(data.duration)}</span>
+        <span>Windows with sound</span><span>${data.segments}</span>
+        <span>Windows over 50%</span><span>${over}</span>
+        <span>Average</span><span>${VW.pct(p)}</span>
+        <span>Model</span><span class="small">${data.model}</span>`;
+    $("summary").classList.remove("hidden");
+}
 </script>
 {% endblock %}

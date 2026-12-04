@@ -43,6 +43,7 @@ yolov8n-pose.pt
 | 4 | `python evaluate.py` | **Table IV** `results/table_iv.md`, **Figs. 4–5** `results/confusion_*.png` |
 | 5 | `python measure_latency.py` | **Table V** `results/table_v.md` |
 | 6 | `python environment_report.py` | **Table III** `results/table_iii.md` |
+| 2b | `python train_audio_page.py` | `models/audio_page_rf.joblib` for the Audio Analysis page, `results/audio_page.json` |
 | 7 | `python evaluate_live.py --device 0` | Live-mode results `results/table_live.md` (replays the 400 test videos through the live code) |
 
 Then `python app.py` and open http://127.0.0.1:5000.
@@ -61,6 +62,39 @@ The **LIVE MONITORING** page uses the laptop camera and microphone (`vds/live.py
 - The page shows the verdict, both models' probabilities, which model answered, a microphone level meter, and the frame rate. `/live?audio=0` turns the microphone off.
 
 On the development laptop (RTX 2050), live mode ran at 30 frames a second, the camera's limit, with about 20 ms of pose work per frame and about 10 ms for audio features and both models per prediction.
+
+## Next.js frontend
+
+`frontend/` is an interactive Next.js app that uses the Flask server as its API. The Flask pages on port 5000 still work on their own.
+
+You need Node.js 20 or later. Start both servers, each in its own terminal:
+
+```powershell
+venv\Scripts\python app.py
+```
+
+```powershell
+cd frontend; npm install; npm run dev
+```
+
+Then open http://localhost:3100. Flask loads the models in the background when it starts, which takes about 45 seconds; an analysis started before then waits for it. If Flask is not running, the top bar shows "Backend offline".
+
+| Page | What you can do |
+|---|---|
+| `/` | Animated measured results, the three tools, a step-by-step explanation of the model |
+| `/live` | Camera with pose overlay, live gauge, 60-second history chart (hover for values), adjustable alert threshold, beep on alert, alert log with snapshots, full screen. Keys: Space stops or starts the camera, F goes full screen. The camera stops when you leave the page. |
+| `/video` | Drag in a clip; the player opens at the worst moment; a timeline coloured by score (click to seek); jump between flagged moments with Shift+← / Shift+→; per-segment table; history of this session's uploads |
+| `/audio` | Waveform coloured by score, click to seek, playhead while playing, score distribution |
+| `/results` | Table IV by metric, confusion matrices, Table V latency, live-mode results, read from `/api/results` |
+
+Settings:
+
+- `NEXT_PUBLIC_API_URL` (frontend, default `http://127.0.0.1:5000`): where the Flask server is.
+- `FRONTEND_ORIGINS` (Flask, default `http://localhost:3100,http://127.0.0.1:3100`): the origins allowed to call the API.
+
+`npm run build` then `npm start` runs a production build on the same port.
+
+The photos in `frontend/src/assets/stock/` are from Unsplash, free to use under the [Unsplash License](https://unsplash.com/license). Photographers: j.bu, Cova Software, Mark Cruz, Phil Desforges, Darien Attridge, Amjith S and Miłosz Klinowski (also credited in the site footer).
 
 ## Results (run of 4 Dec 2026)
 
@@ -100,6 +134,18 @@ Table V, measured on 50 test videos (`results/table_v.md`):
 | End to end, per 3 s segment | 467.0 | 416.2 |
 
 So one 3-second segment is processed in under 0.5 s, more than 6 times faster than real time.
+
+**Audio Analysis page.**
+The paper's audio-only LSTM is kept for Table IV, but judged per clip it called about half of the non-violent test clips with sound violent.
+The page instead uses a random forest on a summary of each window's MFCCs (mean, std, min, max, mean change per coefficient), chosen on the validation videos.
+It scores 3 s windows every 0.5 s and averages them. On the 190 test clips with sound:
+
+| Audio page model | Clips right | Violent caught | Non-violent right |
+|---|---|---|---|
+| Audio-only LSTM (old) | 84.2% | 93.3% | 51.2% |
+| **Random forest (now)** | **94.7%** | **99.3%** | **78.0%** |
+
+Sound alone is still the weakest signal: about 1 in 5 non-violent clips with loud sound (shouting, crowds, music) is flagged.
 
 **Why sliding windows.**
 The first version trained on only the first 3 s of each video.
@@ -149,9 +195,12 @@ vds/features.py   aligned pose + MFCC extraction for one segment
 vds/dataset.py    feature loading, split, normalisation
 vds/models.py     Table II LSTM; RAVDESS 1D CNN
 vds/metrics.py    accuracy, precision, recall, F1, confusion matrix
+train_audio_page.py  model for the Audio Analysis page
 vds/live.py       live detector: sliding window, microphone ring buffer, fusion
 download_data.py, build_dataset.py, train.py, evaluate.py, measure_latency.py,
-environment_report.py, ravdess_baseline.py, evaluate_live.py, app.py, progress.ps1
+environment_report.py, ravdess_baseline.py, evaluate_live.py, make_test_samples.py, app.py, progress.ps1
+test_samples/      20 held-out test clips (video + WAV) for trying the app by hand
+frontend/          Next.js interface (pages in src/app, shared parts in src/components)
 ```
 
 The system flags footage for a person to review. It does not decide that violence happened.

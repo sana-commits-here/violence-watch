@@ -21,13 +21,15 @@ import time
 import uuid
 
 import cv2
+import numpy as np
 import requests
 from flask import Flask, Response, jsonify, render_template, request
 from werkzeug.utils import secure_filename
 
 from vds import config as C
 from vds.dataset import Normalizer, model_paths
-from vds.features import PoseExtractor, audio_sequence, extract_segments, load_audio, segment_windows
+from vds.features import (PoseExtractor, audio_sequence, audio_summary, extract_segments, load_audio,
+                          segment_windows)
 from vds.live import LiveDetector, MicrophoneStream, violence_probability
 
 MAX_UPLOAD_SEGMENTS = 20
@@ -97,59 +99,154 @@ def save_upload(file):
     return path
 
 
+def headline_results():
+    """Numbers for the home page, read from results/ (None where a step has not been run)."""
+    import json
+    out = {}
+    try:
+        m = json.loads((C.ROOT / "results" / "metrics.json").read_text())
+        mm = m.get("multimodal_audio", {})
+        out["offline_acc"] = mm.get("accuracy")
+        out["offline_f1"] = mm.get("f1")
+    except (OSError, ValueError):
+        pass
+    try:
+        live = json.loads((C.ROOT / "results" / "live_replay.json").read_text())
+        out["live"] = live
+    except (OSError, ValueError):
+        pass
+    try:
+        a = json.loads((C.ROOT / "results" / "audio_page.json").read_text())
+        out["audio_acc"] = a["test"]["clips_mean_of_windows"]["accuracy"]
+    except (OSError, ValueError, KeyError):
+        pass
+    try:
+        lat = json.loads((C.ROOT / "results" / "latency.json").read_text())
+        out["latency"] = lat
+    except (OSError, ValueError):
+        pass
+    return out
+
+
+# The Next.js frontend (frontend/) runs on its own port and calls this app directly.
+FRONTEND_ORIGINS = {o.strip() for o in os.environ.get(
+    "FRONTEND_ORIGINS", "http://localhost:3100,http://127.0.0.1:3100").split(",") if o.strip()}
+
+
+@app.after_request
+def allow_frontend(resp):
+    origin = request.headers.get("Origin")
+    if origin in FRONTEND_ORIGINS:
+        resp.headers["Access-Control-Allow-Origin"] = origin
+        resp.headers["Vary"] = "Origin"
+        resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+        resp.headers["Access-Control-Allow-Headers"] = "Accept, Content-Type"
+    return resp
+
+
+@app.route("/api/results")
+def api_results():
+    """Everything the frontend's results pages show, read from results/."""
+    import json
+
+    def load(name):
+        try:
+            return json.loads((C.ROOT / "results" / name).read_text())
+        except (OSError, ValueError):
+            return None
+    return jsonify({"metrics": load("metrics.json"), "live": load("live_replay.json"),
+                    "audio_page": load("audio_page.json"), "latency": load("latency.json"),
+                    "alert_threshold": C.ALERT_THRESHOLD, "mic_min_rms": C.LIVE_MIC_MIN_RMS})
+
+
+def wants_json():
+    return request.accept_mimetypes.best == "application/json"
+
+
 @app.route("/")
 def index():
-    return render_template("index.html")
+    return render_template("index.html", results=headline_results(), page="home")
 
 
 @app.route("/upload", methods=["GET", "POST"])
 def upload():
     if request.method == "GET":
-        return render_template("upload.html")
+        return render_template("upload.html", page="upload")
+
+    def fail(msg, code=400):
+        if wants_json():
+            return jsonify({"error": msg}), code
+        return render_template("upload.html", page="upload", error=msg), code
+
     file = request.files.get("file")
     if not file or not file.filename:
-        return render_template("upload.html", error="Choose a video file first.")
+        return fail("Choose a video file first.")
     path = save_upload(file)
+    t0 = time.time()
     try:
-        # Non-overlapping 3 s rows for the results table (training uses a 0.5 s stride).
+        # Non-overlapping 3 s rows for the results (training uses a 0.5 s stride).
         segments = extract_segments(str(path), get_pose(), max_segments=MAX_UPLOAD_SEGMENTS,
                                     stride=C.SEGMENT_SECONDS)
     except Exception as e:
-        return render_template("upload.html", error=f"Could not read the video: {e}")
+        return fail(f"Could not read the video: {e}")
     finally:
         path.unlink(missing_ok=True)
     if not segments:
-        return render_template("upload.html", error="The video has no readable frames.")
+        return fail("The video has no readable frames.")
 
     multimodal, video_only = get_model("multimodal", "audio"), get_model("video", "all")
     rows = []
     for s in segments:
         if s.has_audio and multimodal:
-            p, used = violence_probability(multimodal, s.fused), "Multimodal (pose + audio)"
+            p, used = violence_probability(multimodal, s.fused), "pose + audio"
         elif video_only:
-            p, used = violence_probability(video_only, s.pose), "Video-only (pose)"
+            p, used = violence_probability(video_only, s.pose), "pose only"
         else:
-            return render_template("upload.html", error="No trained model found. Run train.py first.")
-        rows.append({"start": s.start, "end": s.end, "prob": round(p * 100, 1), "model": used,
-                     "violent": p >= 0.5})
-    worst = max(rows, key=lambda r: r["prob"])
-    send_alert(worst["prob"] / 100, f"uploaded video, {worst['start']:.0f}-{worst['end']:.0f} s")
-    return render_template("upload.html", rows=rows, worst=worst)
+            return fail("No trained model found. Run train.py first.", 503)
+        rows.append({"start": s.start, "end": s.end, "p": round(float(p), 4), "prob": round(p * 100, 1),
+                     "model": used, "violent": bool(p >= 0.5)})
+    worst = max(rows, key=lambda r: r["p"])
+    send_alert(worst["p"], f"uploaded video, {worst['start']:.0f}-{worst['end']:.0f} s")
+    if wants_json():
+        return jsonify({"windows": rows, "worst": worst, "seconds": round(time.time() - t0, 1),
+                        "with_audio": sum(r["model"] == "pose + audio" for r in rows)})
+    return render_template("upload.html", page="upload", rows=rows, worst=worst)
 
 
 @app.route("/audio_detect")
 def audio_detect_page():
-    return render_template("audio_detect.html")
+    return render_template("audio_detect.html", page="audio")
+
+
+AUDIO_PAGE_MODEL = C.MODELS_DIR / "audio_page_rf.joblib"
+MAX_AUDIO_WINDOWS = 240   # 3 s windows every 0.5 s: the first two minutes of the file
+
+
+def get_audio_page_model():
+    """Random forest from train_audio_page.py, or None if it has not been trained."""
+    with _lock:
+        if "audio_page" not in _models:
+            if AUDIO_PAGE_MODEL.exists():
+                import joblib
+                _models["audio_page"] = joblib.load(AUDIO_PAGE_MODEL)
+            else:
+                _models["audio_page"] = None
+        return _models["audio_page"]
 
 
 @app.route("/predict_audio", methods=["POST"])
 def predict_audio():
+    """Score 3 s windows every 0.5 s (as in training) and judge the file on their mean.
+
+    The random forest from train_audio_page.py is used when present; the
+    paper's audio-only LSTM is the fallback (it over-calls violence)."""
     file = request.files.get("file")
     if not file or not file.filename:
         return jsonify({"error": "No file uploaded"}), 400
-    entry = get_model("audio", "audio")
-    if entry is None:
-        return jsonify({"error": "Audio model not trained. Run train.py first."}), 503
+    forest = get_audio_page_model()
+    lstm = None if forest is not None else get_model("audio", "audio")
+    if forest is None and lstm is None:
+        return jsonify({"error": "Audio model not trained. Run train_audio_page.py first."}), 503
     path = save_upload(file)
     try:
         audio = load_audio(str(path))
@@ -158,17 +255,28 @@ def predict_audio():
     if audio is None:
         return jsonify({"error": "No audio could be read from that file."}), 400
     duration = len(audio) / C.SAMPLE_RATE
-    probs = []
-    for start, end in segment_windows(duration, max_segments=MAX_UPLOAD_SEGMENTS, stride=C.SEGMENT_SECONDS):
+    starts, seqs = [], []
+    for start, end in segment_windows(duration, max_segments=MAX_AUDIO_WINDOWS, stride=C.SEGMENT_STRIDE_SECONDS):
         feats, ok = audio_sequence(audio, start, end)
         if ok:
-            probs.append(violence_probability(entry, feats))
-    if not probs:
+            starts.append(start)
+            seqs.append(feats)
+    if not seqs:
         return jsonify({"error": "The audio is silent or too short."}), 400
-    p = max(probs)
+    if forest is not None:
+        probs = forest.predict_proba(audio_summary(np.stack(seqs)))[:, 1]
+    else:
+        probs = np.array([violence_probability(lstm, s) for s in seqs])
+    p = float(probs.mean())
+    peak = int(np.argmax(probs))
     send_alert(p, "audio upload")
     return jsonify({"verdict": "VIOLENCE DETECTED" if p >= 0.5 else "Normal",
-                    "confidence": f"{p * 100:.1f}%", "is_violent": p >= 0.5, "segments": len(probs)})
+                    "confidence": f"{p * 100:.1f}%", "is_violent": p >= 0.5, "segments": len(probs),
+                    "peak": f"{probs[peak] * 100:.1f}% at {starts[peak]:.1f}-{starts[peak] + C.SEGMENT_SECONDS:.1f} s",
+                    "model": "random forest on MFCC summaries" if forest is not None else "audio-only LSTM",
+                    "probability": p, "duration": duration,
+                    "windows": [{"start": st, "end": st + C.SEGMENT_SECONDS, "p": round(float(q), 4)}
+                                for st, q in zip(starts, probs)]})
 
 
 class CameraReader:
@@ -250,7 +358,7 @@ class LiveMonitor(threading.Thread):
                       "predictions": 0, "fps": 0.0, "label": "Starting...", "probability": None,
                       "model": None, "p_video": None, "p_multimodal": None, "audio_rms": 0.0,
                       "pose_ms": 0.0, "predict_ms": 0.0, "multimodal_share": 0.0,
-                      "last_frame_age_s": None, "error": None}
+                      "last_frame_age_s": None, "error": None, "stopped_by_user": False}
         self._last_frame_t = None
 
     # -- called from request threads
@@ -349,18 +457,12 @@ class LiveMonitor(threading.Thread):
                                   multimodal_share=round(n_mm / st["predictions"], 3))
                         send_alert(pred.probability, f"live camera ({pred.model})", frame)
 
-                shown = result.plot()
-                label = st["label"] if detector else "No model: run train.py"
-                colour = (0, 0, 255) if label == "Violence" else (40, 160, 40)
-                cv2.rectangle(shown, (0, 0), (shown.shape[1], 44), colour, -1)
-                text = label if pred is None else f"{label}  {pred.probability * 100:.0f}%  [{pred.model}]"
-                cv2.putText(shown, text, (12, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (255, 255, 255), 2)
-                if mic is not None:   # microphone level meter, bottom left
-                    h = shown.shape[0]
-                    level = min(1.0, mic.level() / 0.1)
-                    cv2.rectangle(shown, (12, h - 24), (212, h - 12), (80, 80, 80), 1)
-                    cv2.rectangle(shown, (12, h - 24), (12 + int(200 * level), h - 12), (0, 200, 255), -1)
-                    cv2.putText(shown, "mic", (220, h - 13), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1)
+                # Only the pose skeleton is drawn on the frame; the page shows the
+                # verdict, scores and microphone level around it.
+                shown = result.plot(boxes=False)
+                if not detector:
+                    cv2.putText(shown, "No model: run train.py", (12, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.75,
+                                (255, 255, 255), 2)
                 self._publish(shown)
         except Exception as e:   # keep the reason visible on the page instead of a frozen image
             st["error"] = f"{type(e).__name__}: {e}"
@@ -401,8 +503,9 @@ def get_monitor(use_audio: bool, start: bool = True) -> LiveMonitor | None:
 @app.route("/live")
 def live():
     use_audio = request.args.get("audio", "1") != "0"
-    return render_template("live.html", ready=get_model("video", "all") is not None,
-                           multimodal=get_model("multimodal", "audio") is not None, use_audio=use_audio)
+    return render_template("live.html", page="live", ready=get_model("video", "all") is not None,
+                           multimodal=get_model("multimodal", "audio") is not None, use_audio=use_audio,
+                           mic_min_rms=C.LIVE_MIC_MIN_RMS)
 
 
 @app.route("/video_feed")
@@ -413,6 +516,27 @@ def video_feed():
                     headers={"Cache-Control": "no-store"})
 
 
+@app.route("/live_stop", methods=["POST"])
+def live_stop():
+    """Turn the camera and microphone off now (the Stop button)."""
+    m = _monitor
+    if m is not None and m.is_alive():
+        m.state["stopped_by_user"] = True
+        m.stop_requested = True
+        m.join(timeout=5)
+    return jsonify({"running": m is not None and m.is_alive()})
+
+
+@app.route("/live_snapshot")
+def live_snapshot():
+    """The newest live frame as a JPEG (for alert thumbnails)."""
+    m = _monitor
+    jpeg = m.jpeg if m is not None and m.is_alive() else None
+    if jpeg is None:
+        return jsonify({"error": "Live monitoring is not running."}), 404
+    return Response(jpeg, mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
 @app.route("/live_status")
 def live_status():
     m = _monitor
@@ -421,6 +545,23 @@ def live_status():
     return jsonify(m.status())
 
 
+def warm_up():
+    """Load the models and run the pose model once in the background, so the
+    first upload does not wait over a minute for them."""
+    try:
+        get_pose()([np.zeros((480, 640, 3), dtype=np.uint8)])
+        for modality, subset in (("multimodal", "audio"), ("video", "all")):
+            entry = get_model(modality, subset)
+            if entry is not None:
+                n = entry[0].input_shape[-1]
+                violence_probability(entry, np.zeros((C.TIME_STEPS, n), dtype=np.float32))
+        get_audio_page_model()
+        print("[app] models ready")
+    except Exception as e:   # the pages still load the models on first use
+        print(f"[app] warm-up skipped: {e}")
+
+
 if __name__ == "__main__":
+    threading.Thread(target=warm_up, daemon=True, name="warm-up").start()
     print("Open http://127.0.0.1:5000")
     app.run(host="127.0.0.1", port=5000, debug=False, threaded=True)

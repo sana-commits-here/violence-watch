@@ -1,13 +1,57 @@
 {% extends "layout.html" %}
 {% block content %}
-<div class="card">
-    <h1>🛡️ Violence Watch</h1>
-    <p>Multimodal violence detection: YOLOv8-Pose + MFCC audio + LSTM</p>
-    <hr style="border: 0; border-top: 1px solid #333; margin: 20px 0;">
-    <div style="text-align: left; display: inline-block;">
-        <p>✅ <b>Video Upload:</b> pose + audio model for clips with sound, pose-only for silent clips.</p>
-        <p>✅ <b>Audio Analysis:</b> audio-only model.</p>
-        <p>✅ <b>Live Monitoring:</b> webcam with the pose-only model.</p>
+{% set r = results %}
+<section class="hero">
+    <h1>Real-time <span>multimodal</span> violence detection</h1>
+    <p>Body pose from the camera and sound from the microphone, fused over a 3-second window and re-scored twice a second.
+        Every alert is a prompt for a person to look, not a finding of violence.</p>
+    <div style="display:flex; gap:10px; margin-top:18px; flex-wrap:wrap;">
+        <a class="btn" href="/live">▶ Start live monitoring</a>
+        <a class="btn ghost" href="/upload">Analyse a video</a>
     </div>
+</section>
+
+<div class="grid grid-3" style="margin-bottom:20px;">
+    <a class="card feature" href="/live">
+        <div class="icon">📹</div>
+        <h2 style="font-size:1.15em;">Live monitoring</h2>
+        <p>Camera + microphone. While there is sound the pose + audio model answers; in a quiet room the pose-only model does.</p>
+        <span class="go">Open →</span>
+    </a>
+    <a class="card feature" href="/upload">
+        <div class="icon">🎞️</div>
+        <h2 style="font-size:1.15em;">Video analysis</h2>
+        <p>Upload footage and get a probability for every 3-second segment on a timeline you can click to jump to.</p>
+        <span class="go">Open →</span>
+    </a>
+    <a class="card feature" href="/audio_detect">
+        <div class="icon">🔊</div>
+        <h2 style="font-size:1.15em;">Audio analysis</h2>
+        <p>Sound only: score an audio or video file's soundtrack window by window, synced with playback.</p>
+        <span class="go">Open →</span>
+    </a>
+</div>
+
+<div class="card" style="margin-bottom:20px;">
+    <h3>Measured on 400 held-out test videos</h3>
+    <div class="grid grid-4" style="margin-top:8px;">
+        <div class="stat"><span class="value">{{ '%.1f%%' % (r.offline_acc * 100) if r.offline_acc else '–' }}</span><span class="label">pose + audio accuracy (3 s windows with sound)</span></div>
+        <div class="stat"><span class="value">{{ '%.1f%%' % (r.live.clips.live_multimodal.accuracy * 100) if r.live else '–' }}</span><span class="label">clips right in live mode</span></div>
+        <div class="stat"><span class="value">{{ '%d / %d' % (r.live.alerts.live_multimodal.Violence.clips_alerted, r.live.alerts.live_multimodal.Violence.clips) if r.live else '–' }}</span><span class="label">violent clips that raised an alert</span></div>
+        <div class="stat"><span class="value">{{ '%.0f ms' % r.latency.total_ms.mean if r.latency else '–' }}</span><span class="label">to process a 3 s segment end to end</span></div>
+    </div>
+</div>
+
+<div class="card">
+    <h3>How it works</h3>
+    <div class="pipeline" style="margin-top:10px;">
+        <span class="step">📹 Frames</span><span class="arrow">→</span>
+        <span class="step">YOLOv8-Pose · 17 keypoints</span><span class="arrow">→</span>
+        <span class="step">🎙️ 40 MFCCs at the same moments</span><span class="arrow">→</span>
+        <span class="step">30 × 91 sequence</span><span class="arrow">→</span>
+        <span class="step">LSTM</span><span class="arrow">→</span>
+        <span class="step">Violence probability</span>
+    </div>
+    <p class="note" style="margin-top:16px;">Alerts fire at 85% or more{% if r.live %}; in the live replay {{ r.live.alerts.live_multimodal.NonViolence.clips_alerted }} of {{ r.live.alerts.live_multimodal.NonViolence.clips }} non-violent clips also raised one{% endif %}.</p>
 </div>
 {% endblock %}

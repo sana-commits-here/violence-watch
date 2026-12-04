@@ -1,75 +1,255 @@
 {% extends "layout.html" %}
+{% block title %}Live monitoring · Violence Watch{% endblock %}
 {% block content %}
-<div class="card" style="width: 720px;">
-    <h2>🔴 Live Monitoring</h2>
-    {% if ready %}
-    <p>
-        {% if use_audio and multimodal %}
-        Camera <b>and microphone</b>, fused over the last 3 seconds and updated twice a second.
-        While the microphone hears sound, the <b>pose + audio</b> model answers; when it is quiet, the pose-only model does.
-        {% else %}
-        Camera only: the <b>pose-only</b> model over the last 3 seconds, updated twice a second.
-        {% endif %}
-    </p>
-    <p style="font-size: 0.9em;">
-        {% if use_audio %}<a href="/live?audio=0" style="color:#3498db;">Turn the microphone off</a>
-        {% else %}<a href="/live" style="color:#3498db;">Use the microphone too</a>{% endif %}
-    </p>
-    <img id="feed" src="{{ url_for('video_feed', audio=1 if use_audio else 0) }}" style="width: 100%; min-height: 200px; border-radius: 8px; border: 2px solid #333; background: #000;">
-    <div id="status" class="result-box" style="text-align:left; font-weight: normal; font-family: Consolas, monospace; font-size: 0.9em; border: 1px solid #333;">Starting camera...</div>
-    <p style="color: #888; font-size: 0.85em; margin-top: 10px;">Open this page in one tab only: each tab opens the camera.
-        A prediction is a prompt for a person to look, not a finding of violence.</p>
-    <script>
-    const feed = document.getElementById("feed");
-    const feedUrl = "{{ url_for('video_feed', audio=1 if use_audio else 0) }}";
-    let lastFrames = -1, stalledSince = null, reconnects = 0;
-
-    function reconnect(reason) {
-        reconnects += 1;
-        console.log("live feed: reconnecting (" + reason + ")");
-        feed.src = feedUrl + "&t=" + Date.now();   // a new connection to the same camera worker
-        stalledSince = null;
-    }
-    feed.onerror = () => setTimeout(() => reconnect("stream error"), 1000);
-
-    async function poll() {
-        try {
-            const s = await (await fetch("{{ url_for('live_status') }}", {cache: "no-store"})).json();
-            const pct = v => v === null || v === undefined ? "–" : (v * 100).toFixed(1) + "%";
-            const mic = !s.audio_enabled ? "off" : (s.microphone ? "on (level " + (s.audio_rms || 0).toFixed(4) + ")" : "unavailable");
-            let html;
-            if (s.error) {
-                html = `<span style="color:#e74c3c">Live monitoring stopped: ${s.error}</span>`;
-            } else if (s.starting) {
-                html = "Starting: loading the models and opening the camera and microphone (up to about 20 s)...";
-            } else {
-                html = `Verdict: <b>${s.label}</b> ${pct(s.probability)} &nbsp; model: ${s.model || "–"}<br>` +
-                    `pose-only ${pct(s.p_video)} &nbsp; pose+audio ${pct(s.p_multimodal)} &nbsp; microphone ${mic}<br>` +
-                    `${s.fps} fps &nbsp; pose ${s.pose_ms} ms/frame &nbsp; audio+models ${s.predict_ms} ms &nbsp; ` +
-                    `${s.predictions} predictions, ${((s.multimodal_share || 0) * 100).toFixed(0)}% with audio` +
-                    (reconnects || s.camera_reopens ? `<br><span style="color:#888">stream reconnected ${reconnects}×, camera reopened ${s.camera_reopens || 0}×</span>` : "");
-            }
-            document.getElementById("status").innerHTML = html;
-
-            // Watchdog: the worker stopped, or no new frame for 4 s -> reconnect the image stream.
-            if (!s.error && !s.starting) {
-                if (!s.running) {
-                    reconnect("worker not running");
-                } else if (s.frames === lastFrames) {
-                    stalledSince = stalledSince || Date.now();
-                    if (Date.now() - stalledSince > 4000) reconnect("no new frames");
-                } else {
-                    stalledSince = null;
-                }
-            }
-            lastFrames = s.frames;
-        } catch (e) {}
-        setTimeout(poll, 500);
-    }
-    poll();
-    </script>
-    {% else %}
-    <div class="result-box danger">The pose-only model (models/video_all.keras) has not been trained. Run train.py first.</div>
-    {% endif %}
+{% if ready %}
+<div class="page-head" style="display:flex; align-items:flex-end; gap:16px; flex-wrap:wrap;">
+    <div style="flex:1; min-width:280px;">
+        <h1>Live monitoring</h1>
+        <p style="margin:0;">
+        {% if use_audio and multimodal %}Camera and microphone, fused over the last 3 seconds and re-scored twice a second.
+        {% else %}Camera only: the pose model over the last 3 seconds, re-scored twice a second.{% endif %}
+        </p>
+    </div>
+    <div style="display:flex; gap:8px;">
+        {% if use_audio %}<a class="btn ghost" href="/live?audio=0" title="Switch to the camera only">🎙️ Microphone on</a>
+        {% else %}<a class="btn ghost" href="/live" title="Use the microphone too">🔇 Microphone off</a>{% endif %}
+        <button id="stopBtn" class="btn danger" onclick="stopCamera()">■ Stop camera</button>
+        <button id="startBtn" class="btn hidden" onclick="startCamera()">▶ Start camera</button>
+    </div>
 </div>
+
+<div class="grid grid-2">
+    <div class="stack">
+        <div class="feed-wrap" id="feedWrap">
+            <img id="feed" src="{{ url_for('video_feed', audio=1 if use_audio else 0) }}" alt="Live camera with pose overlay">
+            <div class="overlay">
+                <span class="chip" id="liveChip"><span class="dot"></span>LIVE</span>
+                <span class="chip mono" id="fpsChip">– fps</span>
+                <span class="chip" id="modelChip" style="margin-left:auto;">–</span>
+            </div>
+            <div class="feed-off hidden" id="feedOff">
+                <div class="big" id="offIcon">⏸</div>
+                <div id="offText">Camera and microphone are off.</div>
+                <div><button class="btn" onclick="startCamera()">▶ Start camera</button></div>
+            </div>
+        </div>
+
+        <div class="card chart">
+            <div style="display:flex; align-items:baseline; gap:12px; flex-wrap:wrap;">
+                <h3 style="margin:0;">Violence probability · last 60 s</h3>
+                <div class="legend" style="margin-left:auto;">
+                    <span><i class="line" style="background:var(--accent)"></i>Pose only</span>
+                    {% if use_audio and multimodal %}<span><i class="line" style="background:var(--accent-2)"></i>Pose + audio</span>{% endif %}
+                    <span><i class="line" style="background:repeating-linear-gradient(90deg,var(--critical) 0 4px,transparent 4px 7px)"></i>Alert line (85%)</span>
+                </div>
+            </div>
+            <svg id="chart" viewBox="0 0 640 200" style="margin-top:10px;"></svg>
+        </div>
+    </div>
+
+    <div class="stack">
+        <div class="card" style="text-align:center;">
+            <h3 style="text-align:left;">Now</h3>
+            <div class="gauge" id="gauge"></div>
+            <div style="margin-top:10px; font-size:1.2em; font-weight:700;" id="verdictText">Starting…</div>
+            <div class="muted small" id="verdictSub">Loading the models and opening the camera (up to about 20 s).</div>
+        </div>
+
+        <div class="card stack">
+            <div>
+                <div style="display:flex; justify-content:space-between;"><h3 style="margin:0;">Microphone</h3><span class="muted small mono" id="micText">–</span></div>
+                <div class="meter" style="margin-top:8px; position:relative; overflow:visible;"><div id="micBar"></div>
+                    <span title="Below this the room counts as quiet and the pose-only model answers"
+                          style="position:absolute; top:-3px; bottom:-3px; left:33.3%; width:2px; background:var(--ink-2);"></span></div>
+                <div class="muted small" style="margin-top:4px;">Past the marker, sound is loud enough for the pose + audio model.</div>
+            </div>
+            <div class="kv" id="kv"></div>
+        </div>
+
+        <div class="card">
+            <div style="display:flex; justify-content:space-between; align-items:baseline;"><h3 style="margin:0;">Alerts this session</h3><span class="muted small" id="alertCount">0</span></div>
+            <ul class="events" id="events"><li class="muted" id="noEvents">None yet. An alert is logged when the score reaches 85%.</li></ul>
+        </div>
+    </div>
+</div>
+<p class="note" style="margin-top:20px;">The camera and microphone switch off with Stop, or 15 s after you leave this page. A prediction is a prompt for a person to look, not a finding of violence.</p>
+
+<script>
+const $ = id => document.getElementById(id);
+const feed = $("feed");
+const feedUrl = "{{ url_for('video_feed', audio=1 if use_audio else 0) }}";
+const gauge = VW.gauge($("gauge"));
+const MIC_MIN = {{ mic_min_rms }};
+let lastFrames = -1, stalledSince = null, reconnects = 0, stopped = false, startedAt = Date.now();
+let lastPred = -1, history = [], inAlert = false, alerts = 0;
+
+function setRunning(on, text) {
+    $("feedOff").classList.toggle("hidden", on);
+    $("liveChip").classList.toggle("hidden", !on);
+    $("stopBtn").classList.toggle("hidden", !on);
+    $("startBtn").classList.toggle("hidden", on);
+    if (!on) {
+        $("offText").textContent = text || "Camera and microphone are off.";
+        $("feedWrap").classList.remove("alarm");
+    }
+}
+async function stopCamera() {
+    stopped = true;
+    feed.removeAttribute("src");
+    setRunning(false, "Stopping the camera and microphone…");
+    try { await fetch("{{ url_for('live_stop') }}", {method: "POST"}); } catch (e) {}
+    setRunning(false);
+    showOff();
+}
+function showOff() {
+    gauge(null, "violence probability");
+    $("verdictText").textContent = "Off";
+    $("verdictText").style.color = "";
+    $("verdictSub").textContent = "Press Start to monitor again.";
+}
+function startCamera() {
+    stopped = false; startedAt = Date.now(); lastFrames = -1;
+    $("offIcon").textContent = "⏸";
+    setRunning(true);
+    $("verdictText").textContent = "Starting…";
+    feed.src = feedUrl + "&t=" + Date.now();
+}
+function reconnect(reason) {
+    reconnects += 1;
+    console.log("live feed: reconnecting (" + reason + ")");
+    feed.src = feedUrl + "&t=" + Date.now();
+    stalledSince = null;
+}
+feed.onerror = () => { if (!stopped) setTimeout(() => { if (!stopped) reconnect("stream error"); }, 1000); };
+
+// ---- rolling chart: last 60 s of both models --------------------------------
+const W = 640, H = 200, PAD = { l: 38, r: 8, t: 8, b: 22 }, SPAN = 60000;
+const chart = $("chart");
+const xs = t => PAD.l + (1 - (Date.now() - t) / SPAN) * (W - PAD.l - PAD.r);
+const ys = p => PAD.t + (1 - p) * (H - PAD.t - PAD.b);
+function linePath(key) {
+    let d = "", pen = false;
+    for (const h of history) {
+        if (h[key] === null || h[key] === undefined) { pen = false; continue; }
+        d += (pen ? "L" : "M") + xs(h.t).toFixed(1) + "," + ys(h[key]).toFixed(1);
+        pen = true;
+    }
+    return d;
+}
+let hoverX = null;
+function drawChart() {
+    const now = Date.now();
+    history = history.filter(h => now - h.t <= SPAN + 1000);
+    let g = "";
+    [0, 0.5, 1].forEach(p => {
+        g += `<line class="gridline" x1="${PAD.l}" x2="${W - PAD.r}" y1="${ys(p)}" y2="${ys(p)}"/>`;
+        g += `<text class="tick" x="${PAD.l - 6}" y="${ys(p) + 4}" text-anchor="end">${p * 100}%</text>`;
+    });
+    [60, 45, 30, 15, 0].forEach(s => {
+        g += `<text class="tick" x="${PAD.l + (1 - s / 60) * (W - PAD.l - PAD.r)}" y="${H - 5}" text-anchor="middle">${s ? "−" + s + " s" : "now"}</text>`;
+    });
+    g += `<line x1="${PAD.l}" x2="${W - PAD.r}" y1="${ys(0.85)}" y2="${ys(0.85)}" stroke="${VW.colors.critical}" stroke-width="1.5" stroke-dasharray="4 3" vector-effect="non-scaling-stroke"/>`;
+    g += `<path d="${linePath("pv")}" fill="none" stroke="${VW.colors.s1}" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
+    g += `<path d="${linePath("pm")}" fill="none" stroke="${VW.colors.s2}" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
+    if (!history.length) g += `<text class="tick" x="${(W + PAD.l) / 2}" y="${H / 2}" text-anchor="middle">Waiting for the first prediction…</text>`;
+    if (hoverX !== null) g += `<line x1="${hoverX}" x2="${hoverX}" y1="${PAD.t}" y2="${H - PAD.b}" stroke="${VW.colors.ink2}" stroke-width="1" vector-effect="non-scaling-stroke"/>`;
+    g += `<rect id="hit" x="${PAD.l}" y="0" width="${W - PAD.l - PAD.r}" height="${H}" fill="transparent"/>`;
+    chart.innerHTML = g;
+}
+chart.addEventListener("mousemove", e => {
+    if (!history.length) return;
+    const box = chart.getBoundingClientRect();
+    const x = (e.clientX - box.left) / box.width * W;
+    const h = history.reduce((a, b) => Math.abs(xs(b.t) - x) < Math.abs(xs(a.t) - x) ? b : a);
+    hoverX = xs(h.t);
+    VW.tip(e, `<b>${new Date(h.t).toLocaleTimeString()}</b><br>pose only ${VW.pct(h.pv)}<br>pose + audio ${VW.pct(h.pm)}<br><span class="muted">answered by ${h.model || "–"}</span>`);
+});
+chart.addEventListener("mouseleave", e => { hoverX = null; VW.tip(e, null); });
+setInterval(drawChart, 250);
+
+// ---- status polling -----------------------------------------------------------
+function logAlert(s) {
+    alerts += 1;
+    $("alertCount").textContent = alerts;
+    const none = $("noEvents");
+    if (none) none.remove();
+    const li = document.createElement("li");
+    li.innerHTML = `<span class="when">${new Date().toLocaleTimeString()}</span><span>🚨 <b>${VW.pct(s.probability)}</b> <span class="muted">· ${s.model}</span></span>`;
+    $("events").prepend(li);
+}
+
+function showLive(s) {
+    setRunning(true);
+    const p = s.probability;
+    gauge(p, "violence probability");
+    const alarm = p !== null && p !== undefined && p >= 0.85;
+    const vt = $("verdictText");
+    if (p === null || p === undefined) {
+        vt.textContent = "Collecting…"; vt.style.color = "";
+        $("verdictSub").textContent = "Filling the first 3-second window…";
+    } else {
+        vt.textContent = alarm ? "🚨 Possible violence" : p >= 0.5 ? "⚠️ Elevated" : "✅ Normal";
+        vt.style.color = alarm ? "var(--critical-text)" : p >= 0.5 ? "var(--warning)" : "var(--good-text)";
+        $("verdictSub").textContent = "Answered by the " + s.model + " model";
+    }
+    $("feedWrap").classList.toggle("alarm", alarm);
+    $("fpsChip").textContent = s.fps + " fps";
+    $("modelChip").innerHTML = s.model ? `<span class="tag ${s.model === "pose + audio" ? "s2" : "s1"}">${s.model}</span>` : "–";
+    if (s.predictions !== lastPred && p !== null && p !== undefined) {
+        lastPred = s.predictions;
+        history.push({ t: Date.now(), pv: s.p_video, pm: s.p_multimodal, model: s.model });
+    }
+    if (alarm && !inAlert) logAlert(s);
+    inAlert = alarm;
+
+    const rms = s.audio_rms || 0;
+    const level = rms > 0 ? Math.min(1, Math.max(0, (Math.log10(rms) + 4) / 3)) : 0;   // 1e-4 -> empty, 1e-1 -> full
+    $("micBar").style.width = (level * 100) + "%";
+    $("micBar").style.background = rms >= MIC_MIN ? VW.colors.s2 : VW.colors.ink2;
+    $("micText").textContent = !s.audio_enabled ? "off" : !s.microphone ? "unavailable" : "RMS " + rms.toFixed(4);
+    $("kv").innerHTML = `<span>Pose only</span><span>${VW.pct(s.p_video)}</span>
+        <span>Pose + audio</span><span>${VW.pct(s.p_multimodal)}</span>
+        <span>Predictions (with audio)</span><span>${s.predictions} (${Math.round((s.multimodal_share || 0) * 100)}%)</span>
+        <span>Pose per frame</span><span>${s.pose_ms} ms</span>
+        <span>Audio + models</span><span>${s.predict_ms} ms</span>` +
+        (reconnects || s.camera_reopens ? `<span>Reconnects</span><span>${reconnects} stream · ${s.camera_reopens || 0} camera</span>` : "");
+}
+
+async function poll() {
+    try {
+        const s = await (await fetch("{{ url_for('live_status') }}", {cache: "no-store"})).json();
+        const stoppedElsewhere = s.stopped_by_user && Date.now() - startedAt > 5000;
+        if (stopped || stoppedElsewhere) {
+            if (!stopped) { stopped = true; feed.removeAttribute("src"); showOff(); }
+            setRunning(false, s.running ? "Stopping the camera and microphone…" : "Camera and microphone are off.");
+        } else if (s.error) {
+            setRunning(false, "Live monitoring stopped: " + s.error);
+            $("offIcon").textContent = "⚠️";
+            $("verdictText").textContent = "Stopped";
+            $("verdictSub").textContent = s.error;
+        } else if (s.starting || !s.running) {
+            $("verdictText").textContent = "Starting…";
+            $("verdictSub").textContent = "Loading the models and opening the camera (up to about 20 s).";
+        } else {
+            showLive(s);
+        }
+
+        // Watchdog: worker gone, or no new frame for 4 s -> reconnect the image stream.
+        if (!stopped && !s.error && !s.starting) {
+            if (!s.running) reconnect("worker not running");
+            else if (s.frames === lastFrames) {
+                stalledSince = stalledSince || Date.now();
+                if (Date.now() - stalledSince > 4000) reconnect("no new frames");
+            } else stalledSince = null;
+        }
+        lastFrames = s.frames;
+    } catch (e) {}
+    setTimeout(poll, 500);
+}
+poll();
+</script>
+{% else %}
+<div class="verdict err"><span class="badge">⚠️</span><div><div class="title">The pose model is not trained yet</div>
+    <div class="muted small">Run <span class="mono">python train.py</span> to create models/video_all.keras.</div></div></div>
+{% endif %}
 {% endblock %}
