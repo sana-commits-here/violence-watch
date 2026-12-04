@@ -36,19 +36,24 @@ async function waveform(file: File): Promise<number[] | null> {
   }
 }
 
+/** Of the windows that contain t, the one whose centre is nearest (windows start every 0.5 s and last 3 s). */
+function nearestWindow<W extends { start: number; end: number }>(windows: W[], t: number): W | null {
+  let best: W | null = null;
+  for (const w of windows) {
+    if (t < w.start || t > w.end) continue;
+    const c = (w.start + w.end) / 2;
+    if (!best || Math.abs(c - t) < Math.abs((best.start + best.end) / 2 - t)) best = w;
+  }
+  return best;
+}
+
 /** The waveform, each bar coloured by the score of the window centred on it; grey where silent. */
 function Waveform({ peaks, windows, duration, time, alert, onSeek }: {
   peaks: number[]; windows: { start: number; end: number; p: number }[]; duration: number; time: number; alert: number; onSeek: (t: number) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const scoreAt = (t: number) => {
-    // the window whose centre is nearest to t (windows start every 0.5 s and last 3 s)
-    let best: { p: number; start: number; end: number } | null = null;
-    for (const w of windows) {
-      const c = (w.start + w.end) / 2;
-      if (Math.abs(c - t) <= 0.5 && (!best || Math.abs(c - t) < Math.abs((best.start + best.end) / 2 - t))) best = w;
-    }
-    return best;
+    return nearestWindow(windows, t);
   };
   const tOf = (e: React.MouseEvent) => {
     const box = ref.current!.getBoundingClientRect();
@@ -129,7 +134,8 @@ export default function AudioAnalysis() {
     const c = (w.start + w.end) / 2;
     return { start: c - 0.25, end: c + 0.25, p: w.p, seek: w.start, label: `${fmtTime(w.start)}–${fmtTime(w.end)} window` };
   }) : []), [r]);
-  const cur = bins.find((b) => time >= b.start && time < b.end) ?? null;
+  const curW = r ? nearestWindow(r.data.windows, time) : null;
+  const cur = r && curW ? bins[r.data.windows.indexOf(curW)] : null;
   const p = r?.data.probability ?? null;
 
   const mediaProps = {

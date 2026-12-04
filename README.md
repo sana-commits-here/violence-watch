@@ -8,6 +8,19 @@ Each video segment becomes 30 time steps. At each step there are:
 
 The two are joined into a **30 × 91** sequence (Eq. 3–4) and classified as Violence or NonViolence by the Table II LSTM.
 
+![Home page of the web interface](docs/screenshots/home.png)
+
+## Screenshots
+
+The Next.js interface (see [Next.js frontend](#nextjs-frontend) for how to run it).
+
+| | |
+|---|---|
+| ![Measured results and the three tools](docs/screenshots/home-tools.png) | ![Model comparison, confusion matrix and latency](docs/screenshots/results.png) |
+| **Overview**: measured results and the three tools | **Results**: Table IV, error breakdown and Table V |
+| ![Video analysis with a timeline coloured by score](docs/screenshots/video.png) | ![Audio analysis with a waveform coloured by score](docs/screenshots/audio.png) |
+| **Video analysis**: verdict, player and per-segment timeline | **Audio analysis**: waveform coloured by score and the score distribution |
+
 ## Setup
 
 You need Python 3.11 (TensorFlow does not support 3.13+) and ffmpeg on `PATH`.
