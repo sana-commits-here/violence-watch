@@ -15,21 +15,54 @@
         {% if use_audio %}<a href="/live?audio=0" style="color:#3498db;">Turn the microphone off</a>
         {% else %}<a href="/live" style="color:#3498db;">Use the microphone too</a>{% endif %}
     </p>
-    <img src="{{ url_for('video_feed', audio=1 if use_audio else 0) }}" style="width: 100%; border-radius: 8px; border: 2px solid #333;">
+    <img id="feed" src="{{ url_for('video_feed', audio=1 if use_audio else 0) }}" style="width: 100%; min-height: 200px; border-radius: 8px; border: 2px solid #333; background: #000;">
     <div id="status" class="result-box" style="text-align:left; font-weight: normal; font-family: Consolas, monospace; font-size: 0.9em; border: 1px solid #333;">Starting camera...</div>
     <p style="color: #888; font-size: 0.85em; margin-top: 10px;">Open this page in one tab only: each tab opens the camera.
         A prediction is a prompt for a person to look, not a finding of violence.</p>
     <script>
+    const feed = document.getElementById("feed");
+    const feedUrl = "{{ url_for('video_feed', audio=1 if use_audio else 0) }}";
+    let lastFrames = -1, stalledSince = null, reconnects = 0;
+
+    function reconnect(reason) {
+        reconnects += 1;
+        console.log("live feed: reconnecting (" + reason + ")");
+        feed.src = feedUrl + "&t=" + Date.now();   // a new connection to the same camera worker
+        stalledSince = null;
+    }
+    feed.onerror = () => setTimeout(() => reconnect("stream error"), 1000);
+
     async function poll() {
         try {
-            const s = await (await fetch("{{ url_for('live_status') }}")).json();
+            const s = await (await fetch("{{ url_for('live_status') }}", {cache: "no-store"})).json();
             const pct = v => v === null || v === undefined ? "–" : (v * 100).toFixed(1) + "%";
-            const mic = !s.audio_enabled ? "off" : (s.microphone ? "on (level " + s.audio_rms.toFixed(4) + ")" : "unavailable");
-            document.getElementById("status").innerHTML =
-                `Verdict: <b>${s.label}</b> ${pct(s.probability)} &nbsp; model: ${s.model || "–"}<br>` +
-                `pose-only ${pct(s.p_video)} &nbsp; pose+audio ${pct(s.p_multimodal)} &nbsp; microphone ${mic}<br>` +
-                `${s.fps} fps &nbsp; pose ${s.pose_ms} ms/frame &nbsp; audio+models ${s.predict_ms} ms &nbsp; ` +
-                `${s.predictions} predictions, ${(s.multimodal_share * 100).toFixed(0)}% with audio`;
+            const mic = !s.audio_enabled ? "off" : (s.microphone ? "on (level " + (s.audio_rms || 0).toFixed(4) + ")" : "unavailable");
+            let html;
+            if (s.error) {
+                html = `<span style="color:#e74c3c">Live monitoring stopped: ${s.error}</span>`;
+            } else if (s.starting) {
+                html = "Starting: loading the models and opening the camera and microphone (up to about 20 s)...";
+            } else {
+                html = `Verdict: <b>${s.label}</b> ${pct(s.probability)} &nbsp; model: ${s.model || "–"}<br>` +
+                    `pose-only ${pct(s.p_video)} &nbsp; pose+audio ${pct(s.p_multimodal)} &nbsp; microphone ${mic}<br>` +
+                    `${s.fps} fps &nbsp; pose ${s.pose_ms} ms/frame &nbsp; audio+models ${s.predict_ms} ms &nbsp; ` +
+                    `${s.predictions} predictions, ${((s.multimodal_share || 0) * 100).toFixed(0)}% with audio` +
+                    (reconnects || s.camera_reopens ? `<br><span style="color:#888">stream reconnected ${reconnects}×, camera reopened ${s.camera_reopens || 0}×</span>` : "");
+            }
+            document.getElementById("status").innerHTML = html;
+
+            // Watchdog: the worker stopped, or no new frame for 4 s -> reconnect the image stream.
+            if (!s.error && !s.starting) {
+                if (!s.running) {
+                    reconnect("worker not running");
+                } else if (s.frames === lastFrames) {
+                    stalledSince = stalledSince || Date.now();
+                    if (Date.now() - stalledSince > 4000) reconnect("no new frames");
+                } else {
+                    stalledSince = null;
+                }
+            }
+            lastFrames = s.frames;
         } catch (e) {}
         setTimeout(poll, 500);
     }

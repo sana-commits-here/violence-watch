@@ -171,7 +171,231 @@ def predict_audio():
                     "confidence": f"{p * 100:.1f}%", "is_violent": p >= 0.5, "segments": len(probs)})
 
 
-_live_state = {"running": False}
+class CameraReader:
+    """Reads the camera on its own thread and keeps only the newest frame.
+
+    Reading and processing in one loop let the camera driver's queue back up
+    while YOLO ran, and cap.read() then hung for good (seen after 30-90 s on
+    the development laptop). Here the camera is drained continuously, the
+    processing loop takes whatever frame is newest, and stalled() reports a
+    camera that has stopped delivering so it can be reopened."""
+
+    def __init__(self, camera):
+        self.camera = camera
+        self.cap = self._open()
+        self.lock = threading.Lock()
+        self.frame, self.frame_t, self.seq = None, None, 0
+        self.opened_t = time.time()
+        self.stop = False
+        if self.cap is not None:
+            threading.Thread(target=self._loop, daemon=True, name="camera-reader").start()
+
+    def _open(self):
+        # Media Foundation first (30 fps on the development laptop; DirectShow gave 16).
+        backends = [cv2.CAP_MSMF, cv2.CAP_DSHOW] if os.name == "nt" else [cv2.CAP_ANY]
+        for backend in backends:
+            cap = cv2.VideoCapture(self.camera, backend)
+            if cap.isOpened():
+                return cap
+            cap.release()
+        return None
+
+    @property
+    def ok(self):
+        return self.cap is not None
+
+    def _loop(self):
+        while not self.stop:
+            ok, f = self.cap.read()
+            if ok and f is not None:
+                with self.lock:
+                    self.frame, self.frame_t, self.seq = f, time.time(), self.seq + 1
+            else:
+                time.sleep(0.01)
+
+    def latest(self):
+        with self.lock:
+            return self.seq, self.frame, self.frame_t
+
+    def stalled(self, seconds=3.0):
+        last = self.frame_t or self.opened_t
+        return time.time() - last > seconds
+
+    def close(self):
+        """Stop reading. A read that is stuck inside the driver may never
+        return, so the release happens on a throwaway thread."""
+        self.stop = True
+        if self.cap is not None:
+            threading.Thread(target=self.cap.release, daemon=True).start()
+
+
+class LiveMonitor(threading.Thread):
+    """One background worker owns the camera and microphone. Browser streams
+    only read its latest frame, so a dropped connection, a page reload or a
+    second tab neither stops nor restarts it. A camera that stops delivering
+    frames for 3 s is reopened. The worker stops (releasing camera and
+    microphone) when nobody has watched for IDLE_SECONDS."""
+
+    IDLE_SECONDS = 15
+
+    def __init__(self, use_audio: bool, camera=C.LIVE_CAMERA):
+        super().__init__(daemon=True, name="live-monitor")
+        self.use_audio, self.camera = use_audio, camera
+        self.cond = threading.Condition()
+        self.jpeg, self.seq = None, 0
+        self.last_viewer = time.time()
+        self.stop_requested = False
+        self.state = {"running": True, "starting": True, "audio_enabled": use_audio, "camera_ok": False,
+                      "camera_reopens": 0, "microphone": False, "microphone_error": None, "frames": 0,
+                      "predictions": 0, "fps": 0.0, "label": "Starting...", "probability": None,
+                      "model": None, "p_video": None, "p_multimodal": None, "audio_rms": 0.0,
+                      "pose_ms": 0.0, "predict_ms": 0.0, "multimodal_share": 0.0,
+                      "last_frame_age_s": None, "error": None}
+        self._last_frame_t = None
+
+    # -- called from request threads
+    def touch(self):
+        self.last_viewer = time.time()
+
+    def status(self):
+        s = dict(self.state)
+        if self._last_frame_t is not None:
+            s["last_frame_age_s"] = round(time.time() - self._last_frame_t, 2)
+        return s
+
+    def frames(self):
+        """MJPEG parts for one browser connection."""
+        seen = -1
+        while self.is_alive():
+            with self.cond:
+                self.cond.wait_for(lambda: self.seq != seen or not self.is_alive(), timeout=2.0)
+                jpeg, seen = self.jpeg, self.seq
+            self.touch()
+            if jpeg is not None:
+                yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpeg + b"\r\n"
+
+    # -- the worker
+    def _publish(self, img):
+        ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])
+        if ok:
+            with self.cond:
+                self.jpeg, self.seq = jpg.tobytes(), self.seq + 1
+                self.cond.notify_all()
+
+    def run(self):
+        st, mic, cap = self.state, None, None
+        try:
+            video_entry = get_model("video", "all")
+            mm_entry = get_model("multimodal", "audio") if self.use_audio else None
+            pose = get_pose()
+            if mm_entry is not None:
+                mic = MicrophoneStream(device=C.LIVE_MICROPHONE)
+                if not mic.start():
+                    print(f"[live] microphone unavailable, pose only: {mic.error}")
+                    st["microphone_error"] = mic.error
+                    mic = None
+            st["microphone"] = mic is not None
+            detector = LiveDetector(video_entry, mm_entry, mic, min_rms=C.LIVE_MIC_MIN_RMS) if video_entry else None
+            if detector:
+                detector.warmup()
+
+            cap = CameraReader(self.camera)
+            st["camera_ok"] = cap.ok
+            if not cap.ok:
+                st["error"] = f"camera {self.camera} could not be opened (in use by another app?)"
+                return
+            st["starting"], st["label"] = False, "Collecting..."
+            frame_times, n_mm, pred, done_seq = [], 0, None, 0
+
+            while not self.stop_requested and time.time() - self.last_viewer < self.IDLE_SECONDS:
+                if cap.stalled():
+                    print("[live] camera stopped delivering frames; reopening it")
+                    cap.close()
+                    time.sleep(0.5)
+                    cap = CameraReader(self.camera)
+                    st["camera_reopens"] += 1
+                    st["camera_ok"] = cap.ok
+                    if not cap.ok:
+                        st["error"] = "camera lost and could not be reopened"
+                        return
+                    done_seq = 0
+                    continue
+                seq, frame, now = cap.latest()
+                if frame is None or seq == done_seq:
+                    time.sleep(0.003)
+                    continue
+                done_seq = seq
+                self._last_frame_t = now
+                t0 = time.perf_counter()
+                result = pose.model(frame, imgsz=C.POSE_IMG_SIZE, verbose=False, device=pose.device)[0]
+                frame_times = [t for t in frame_times if now - t < 2.0] + [now]
+                st["frames"] += 1
+                st["pose_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+                st["fps"] = round((len(frame_times) - 1) / max(now - frame_times[0], 1e-6), 1) \
+                    if len(frame_times) > 1 else 0.0
+
+                if detector:
+                    detector.add_keypoints(pose.keypoints_from_result(result), now)
+                    new = detector.maybe_predict(now)
+                    if new is not None:
+                        pred = new
+                        n_mm += pred.p_multimodal is not None
+                        st["predictions"] += 1
+                        st.update(label="Violence" if pred.probability >= 0.5 else "Normal",
+                                  probability=round(pred.probability, 4), model=pred.model,
+                                  p_video=round(pred.p_video, 4),
+                                  p_multimodal=None if pred.p_multimodal is None else round(pred.p_multimodal, 4),
+                                  audio_rms=round(pred.audio_rms, 5), predict_ms=round(pred.ms, 1),
+                                  multimodal_share=round(n_mm / st["predictions"], 3))
+                        send_alert(pred.probability, f"live camera ({pred.model})", frame)
+
+                shown = result.plot()
+                label = st["label"] if detector else "No model: run train.py"
+                colour = (0, 0, 255) if label == "Violence" else (40, 160, 40)
+                cv2.rectangle(shown, (0, 0), (shown.shape[1], 44), colour, -1)
+                text = label if pred is None else f"{label}  {pred.probability * 100:.0f}%  [{pred.model}]"
+                cv2.putText(shown, text, (12, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (255, 255, 255), 2)
+                if mic is not None:   # microphone level meter, bottom left
+                    h = shown.shape[0]
+                    level = min(1.0, mic.level() / 0.1)
+                    cv2.rectangle(shown, (12, h - 24), (212, h - 12), (80, 80, 80), 1)
+                    cv2.rectangle(shown, (12, h - 24), (12 + int(200 * level), h - 12), (0, 200, 255), -1)
+                    cv2.putText(shown, "mic", (220, h - 13), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1)
+                self._publish(shown)
+        except Exception as e:   # keep the reason visible on the page instead of a frozen image
+            st["error"] = f"{type(e).__name__}: {e}"
+            print(f"[live] stopped: {st['error']}")
+        finally:
+            if cap is not None:
+                cap.close()
+            if mic is not None:
+                mic.close()
+            st["running"] = False
+            with self.cond:
+                self.cond.notify_all()
+
+
+_monitor_lock = threading.Lock()
+_monitor: LiveMonitor | None = None
+
+
+def get_monitor(use_audio: bool, start: bool = True) -> LiveMonitor | None:
+    """The running monitor; a new one if none is running or the microphone
+    setting changed."""
+    global _monitor
+    with _monitor_lock:
+        m = _monitor
+        if m is not None and m.is_alive() and m.use_audio != use_audio and start:
+            m.stop_requested = True
+            m.join(timeout=5)
+            m = None
+        if (m is None or not m.is_alive()) and start:
+            m = LiveMonitor(use_audio)
+            m.start()
+            _monitor = m
+        if m is not None:
+            m.touch()
+        return m
 
 
 @app.route("/live")
@@ -184,93 +408,17 @@ def live():
 @app.route("/video_feed")
 def video_feed():
     use_audio = request.args.get("audio", "1") != "0"
-    return Response(live_frames(use_audio=use_audio), mimetype="multipart/x-mixed-replace; boundary=frame")
+    monitor = get_monitor(use_audio)
+    return Response(monitor.frames(), mimetype="multipart/x-mixed-replace; boundary=frame",
+                    headers={"Cache-Control": "no-store"})
 
 
 @app.route("/live_status")
 def live_status():
-    return jsonify(_live_state)
-
-
-def live_frames(use_audio=True, camera=C.LIVE_CAMERA):
-    """Camera frames -> YOLOv8-Pose -> LiveDetector, with the microphone as
-    its audio source. Each frame is sent back with the skeleton and a status
-    bar; /live_status reports the same numbers as JSON."""
-    video_entry = get_model("video", "all")
-    mm_entry = get_model("multimodal", "audio") if use_audio else None
-    pose = get_pose()
-
-    mic = None
-    if mm_entry is not None:
-        mic = MicrophoneStream(device=C.LIVE_MICROPHONE)
-        if not mic.start():
-            print(f"[live] microphone unavailable, pose only: {mic.error}")
-            mic = None
-    detector = (LiveDetector(video_entry, mm_entry, mic, min_rms=C.LIVE_MIC_MIN_RMS)
-                if video_entry else None)
-    if detector:
-        detector.warmup()
-
-    cap = cv2.VideoCapture(camera)
-    state = _live_state
-    state.clear()
-    state.update(running=True, camera_ok=cap.isOpened(), microphone=mic is not None,
-                 microphone_error=None if mic or not use_audio else "unavailable",
-                 audio_enabled=use_audio, frames=0, predictions=0, fps=0.0, label="Collecting...",
-                 probability=None, model=None, p_video=None, p_multimodal=None, audio_rms=0.0,
-                 pose_ms=0.0, predict_ms=0.0, multimodal_share=0.0)
-    n_mm = 0
-    frame_times = []
-    pred = None
-    try:
-        while True:
-            ok, frame = cap.read()
-            if not ok:
-                break
-            now = time.time()
-            t0 = time.perf_counter()
-            result = pose.model(frame, imgsz=C.POSE_IMG_SIZE, verbose=False, device=pose.device)[0]
-            pose_ms = (time.perf_counter() - t0) * 1000
-            frame_times = [t for t in frame_times if now - t < 2.0] + [now]
-            state["frames"] += 1
-            state["pose_ms"] = round(pose_ms, 1)
-            state["fps"] = round((len(frame_times) - 1) / max(now - frame_times[0], 1e-6), 1) \
-                if len(frame_times) > 1 else 0.0
-
-            if detector:
-                detector.add_keypoints(pose.keypoints_from_result(result), now)
-                new = detector.maybe_predict(now)
-                if new is not None:
-                    pred = new
-                    n_mm += pred.p_multimodal is not None
-                    state["predictions"] += 1
-                    state.update(label="Violence" if pred.probability >= 0.5 else "Normal",
-                                 probability=round(pred.probability, 4), model=pred.model,
-                                 p_video=round(pred.p_video, 4),
-                                 p_multimodal=None if pred.p_multimodal is None else round(pred.p_multimodal, 4),
-                                 audio_rms=round(pred.audio_rms, 5), predict_ms=round(pred.ms, 1),
-                                 multimodal_share=round(n_mm / state["predictions"], 3))
-                    send_alert(pred.probability, f"live camera ({pred.model})", frame)
-
-            shown = result.plot()
-            label = state["label"] if detector else "No model: run train.py"
-            colour = (0, 0, 255) if label == "Violence" else (40, 160, 40)
-            cv2.rectangle(shown, (0, 0), (shown.shape[1], 44), colour, -1)
-            text = label if pred is None else f"{label}  {pred.probability * 100:.0f}%  [{pred.model}]"
-            cv2.putText(shown, text, (12, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (255, 255, 255), 2)
-            if mic is not None:   # microphone level meter, bottom left
-                h = shown.shape[0]
-                level = min(1.0, mic.level() / 0.1)
-                cv2.rectangle(shown, (12, h - 24), (212, h - 12), (80, 80, 80), 1)
-                cv2.rectangle(shown, (12, h - 24), (12 + int(200 * level), h - 12), (0, 200, 255), -1)
-                cv2.putText(shown, "mic", (220, h - 13), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1)
-            ok, jpg = cv2.imencode(".jpg", shown)
-            yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpg.tobytes() + b"\r\n"
-    finally:
-        cap.release()
-        if mic is not None:
-            mic.close()
-        state["running"] = False
+    m = _monitor
+    if m is None:
+        return jsonify({"running": False, "starting": False, "label": "Not started", "frames": 0})
+    return jsonify(m.status())
 
 
 if __name__ == "__main__":
