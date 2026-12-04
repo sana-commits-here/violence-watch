@@ -22,7 +22,12 @@ POSITIVE_CLASS = 1
 # --- Temporal sampling (paper, Section 3 and 4.1)
 TIME_STEPS = 30              # T = 30 temporal samples per segment
 SEGMENT_SECONDS = 3.0        # fixed segment length; shorter videos use their full length
-MAX_SEGMENTS_PER_VIDEO = 1   # 1 segment per video -> 2,000 samples, as in Section 4.1
+# Overlapping segments every 0.5 s across the whole clip, the same windows the
+# live detector sees. (The first version used only the first 3 s of each video;
+# the multimodal model then learned cues of clip openings and failed on later
+# windows live: 92.8% on the first window but 63.8% after 3.5 s.)
+SEGMENT_STRIDE_SECONDS = 0.5
+MAX_SEGMENTS_PER_VIDEO = 20  # caps the few very long clips (one test clip is 3 minutes)
 
 # --- Visual branch (paper, Eq. 1)
 NUM_KEYPOINTS = 17
@@ -61,6 +66,14 @@ DROPOUT_2 = 0.3
 # environment variable; with none set, no alert is sent.
 ALERT_THRESHOLD = 0.85
 ALERT_COOLDOWN_SECONDS = 20
+
+# --- Live monitoring (camera + microphone, vds/live.py)
+LIVE_PREDICT_EVERY = 0.5     # seconds between predictions over the sliding 3 s window
+LIVE_CAMERA = 0              # OpenCV camera index
+LIVE_MICROPHONE = None       # sounddevice input device; None = system default
+# A live microphone always picks up some room noise. Below this RMS the window
+# counts as silent and the pose-only model answers, as it does for silent videos.
+LIVE_MIC_MIN_RMS = 1e-3
 
 # --- RAVDESS emotion-proxy baseline (paper, Table IV "Audio-only", Fig. 5)
 # RAVDESS filename field 3: 01 neutral, 02 calm, 03 happy, 04 sad, 05 angry,

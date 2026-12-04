@@ -1,0 +1,195 @@
+{
+ "settings": {
+  "fps_cap": null,
+  "predict_every_s": 0.5,
+  "window_s": 3.0,
+  "alert_threshold": 0.85,
+  "test_videos": 400,
+  "videos_without_window": []
+ },
+ "windows_with_sound": {
+  "pose_only": {
+   "n": 1160,
+   "n_violence": 638,
+   "n_nonviolence": 522,
+   "accuracy": 0.9137931034482759,
+   "balanced_accuracy": 0.9123998606757228,
+   "precision": 0.9177018633540373,
+   "recall": 0.9263322884012539,
+   "f1": 0.921996879875195,
+   "tp": 591,
+   "tn": 469,
+   "fp": 53,
+   "fn": 47
+  },
+  "pose_plus_audio": {
+   "n": 1160,
+   "n_violence": 638,
+   "n_nonviolence": 522,
+   "accuracy": 0.7318965517241379,
+   "balanced_accuracy": 0.7071577847439916,
+   "precision": 0.6835016835016835,
+   "recall": 0.9545454545454546,
+   "f1": 0.7965990843688685,
+   "tp": 609,
+   "tn": 240,
+   "fp": 282,
+   "fn": 29
+  }
+ },
+ "all_windows": {
+  "pose_only": {
+   "n": 2178,
+   "n_violence": 889,
+   "n_nonviolence": 1289,
+   "accuracy": 0.8769513314967861,
+   "balanced_accuracy": 0.8850479221517016,
+   "precision": 0.8011639185257032,
+   "recall": 0.9291338582677166,
+   "f1": 0.8604166666666667,
+   "tp": 826,
+   "tn": 1084,
+   "fp": 205,
+   "fn": 63
+  },
+  "live_multimodal": {
+   "n": 2178,
+   "n_violence": 889,
+   "n_nonviolence": 1289,
+   "accuracy": 0.7800734618916437,
+   "balanced_accuracy": 0.8063431074218903,
+   "precision": 0.6604068857589984,
+   "recall": 0.9493813273340832,
+   "f1": 0.7789570835256114,
+   "tp": 844,
+   "tn": 855,
+   "fp": 434,
+   "fn": 45
+  },
+  "share_with_audio": 0.5325987144168962
+ },
+ "clips": {
+  "pose_only": {
+   "n": 400,
+   "n_violence": 200,
+   "n_nonviolence": 200,
+   "accuracy": 0.87,
+   "balanced_accuracy": 0.87,
+   "precision": 0.8109243697478992,
+   "recall": 0.965,
+   "f1": 0.8812785388127854,
+   "tp": 193,
+   "tn": 155,
+   "fp": 45,
+   "fn": 7
+  },
+  "live_multimodal": {
+   "n": 400,
+   "n_violence": 200,
+   "n_nonviolence": 200,
+   "accuracy": 0.8925,
+   "balanced_accuracy": 0.8925000000000001,
+   "precision": 0.8369098712446352,
+   "recall": 0.975,
+   "f1": 0.9006928406466512,
+   "tp": 195,
+   "tn": 162,
+   "fp": 38,
+   "fn": 5
+  },
+  "sound_clips_pose_only": {
+   "n": 190,
+   "n_violence": 149,
+   "n_nonviolence": 41,
+   "accuracy": 0.8894736842105263,
+   "balanced_accuracy": 0.7969389425437878,
+   "precision": 0.9050632911392406,
+   "recall": 0.959731543624161,
+   "f1": 0.9315960912052117,
+   "tp": 143,
+   "tn": 26,
+   "fp": 15,
+   "fn": 6
+  },
+  "sound_clips_live_multimodal": {
+   "n": 190,
+   "n_violence": 149,
+   "n_nonviolence": 41,
+   "accuracy": 0.9368421052631579,
+   "balanced_accuracy": 0.8890162055982976,
+   "precision": 0.9477124183006536,
+   "recall": 0.9731543624161074,
+   "f1": 0.9602649006622517,
+   "tp": 145,
+   "tn": 33,
+   "fp": 8,
+   "fn": 4
+  }
+ },
+ "alerts": {
+  "pose_only": {
+   "Violence": {
+    "clips": 200,
+    "clips_alerted": 86,
+    "share": 0.43,
+    "first_alert_s": {
+     "mean": 3.2816511627906992,
+     "median": 2.87,
+     "p95": 4.9,
+     "n": 86
+    }
+   },
+   "NonViolence": {
+    "clips": 200,
+    "clips_alerted": 6,
+    "share": 0.03,
+    "first_alert_s": {
+     "mean": 3.6651666666666673,
+     "median": 3.423,
+     "p95": 4.828749999999999,
+     "n": 6
+    }
+   }
+  },
+  "live_multimodal": {
+   "Violence": {
+    "clips": 200,
+    "clips_alerted": 164,
+    "share": 0.82,
+    "first_alert_s": {
+     "mean": 2.9864268292682925,
+     "median": 2.87,
+     "p95": 3.91205,
+     "n": 164
+    }
+   },
+   "NonViolence": {
+    "clips": 200,
+    "clips_alerted": 14,
+    "share": 0.07,
+    "first_alert_s": {
+     "mean": 5.577071428571427,
+     "median": 3.125,
+     "p95": 15.112449999999988,
+     "n": 14
+    }
+   }
+  }
+ },
+ "speed": {
+  "pose_ms_per_frame": {
+   "mean": 19.729515368838022,
+   "median": 17.776699998648837,
+   "p95": 31.595090003975194,
+   "n": 58059
+  },
+  "predict_ms": {
+   "mean": 11.144845638173422,
+   "median": 10.25314999424154,
+   "p95": 15.210974997171437,
+   "n": 2178
+  },
+  "max_fps_pose": 50.685482197878,
+  "yolo_device": "NVIDIA GeForce RTX 2050"
+ }
+}

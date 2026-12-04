@@ -25,17 +25,20 @@ from . import config as C
 
 def segment_windows(duration: float,
                     segment_seconds: float = C.SEGMENT_SECONDS,
-                    max_segments: int = C.MAX_SEGMENTS_PER_VIDEO) -> list[tuple[float, float]]:
-    """Fixed-length, non-overlapping segments. A video shorter than one
-    segment gives a single segment covering the whole video."""
+                    max_segments: int | None = C.MAX_SEGMENTS_PER_VIDEO,
+                    stride: float | None = C.SEGMENT_STRIDE_SECONDS) -> list[tuple[float, float]]:
+    """Fixed-length segments starting every `stride` seconds (stride equal to
+    segment_seconds, or None, gives non-overlapping segments). A video shorter
+    than one segment gives a single segment covering the whole video."""
     if duration <= 0:
         return []
     if duration <= segment_seconds:
         return [(0.0, duration)]
-    n = int(duration // segment_seconds)
+    stride = stride or segment_seconds
+    n = int((duration - segment_seconds) / stride + 1e-6) + 1
     if max_segments:
         n = min(n, max_segments)
-    return [(k * segment_seconds, (k + 1) * segment_seconds) for k in range(n)]
+    return [(k * stride, k * stride + segment_seconds) for k in range(n)]
 
 
 def sample_times(start: float, end: float, steps: int = C.TIME_STEPS) -> np.ndarray:
@@ -180,26 +183,38 @@ class Segment:
 
 def extract_segments(path: str, pose: PoseExtractor,
                      segment_seconds: float = C.SEGMENT_SECONDS,
-                     max_segments: int = C.MAX_SEGMENTS_PER_VIDEO) -> list[Segment]:
-    """All segments of one video, with the time each branch took."""
+                     max_segments: int | None = C.MAX_SEGMENTS_PER_VIDEO,
+                     stride: float | None = C.SEGMENT_STRIDE_SECONDS,
+                     pose_batch: int = 16) -> list[Segment]:
+    """All segments of one video, with the time each branch took.
+
+    Overlapping segments share sample times (with a 0.5 s stride and 0.1 s
+    spacing between steps they fall on the same grid), so each needed frame
+    is read and run through YOLOv8-Pose only once. pose_ms is the pose time
+    shared out evenly over the segments."""
     fps, _, duration = video_info(path)
     t0 = time.perf_counter()
     audio = load_audio(path)
     audio_load_ms = (time.perf_counter() - t0) * 1000
 
+    windows = segment_windows(duration, segment_seconds, max_segments, stride)
+    if not windows:
+        return []
+    seg_idx = [np.round(sample_times(s, e) * fps).astype(int) for s, e in windows]
+
+    t0 = time.perf_counter()
+    unique = np.unique(np.concatenate(seg_idx))
+    frames = read_frames_at(path, unique / fps, fps)
+    kps = np.concatenate([pose(frames[i:i + pose_batch]) for i in range(0, len(frames), pose_batch)])
+    row = {int(f): k for k, f in enumerate(unique)}
+    pose_ms = (time.perf_counter() - t0) * 1000 / len(windows)
+
     segments = []
-    for start, end in segment_windows(duration, segment_seconds, max_segments):
-        times = sample_times(start, end)
-
-        t0 = time.perf_counter()
-        frames = read_frames_at(path, times, fps)
-        pose_feats = pose(frames)
-        pose_ms = (time.perf_counter() - t0) * 1000
-
+    for (start, end), idx in zip(windows, seg_idx):
+        pose_feats = kps[[row[int(i)] for i in idx]]
         t0 = time.perf_counter()
         audio_feats, has_audio = audio_sequence(audio, start, end)
         audio_ms = (time.perf_counter() - t0) * 1000 + (audio_load_ms if not segments else 0.0)
-
         segments.append(Segment(start, end, pose_feats, audio_feats, has_audio,
                                 {"pose_ms": pose_ms, "audio_ms": audio_ms}))
     return segments

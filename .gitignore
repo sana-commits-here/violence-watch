@@ -22,3 +22,5 @@ uploads/
 # Logs and run output
 *.log
 results/latency.json
+features_v1/
+models_v1/

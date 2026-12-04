@@ -18,8 +18,8 @@ venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-This installs the CPU build of PyTorch, so YOLOv8-Pose runs on the CPU (about 3 s per video for feature extraction).
-To use an NVIDIA GPU, replace it with a CUDA build from https://pytorch.org/get-started/locally/ and pass `--device 0` to `build_dataset.py` and `measure_latency.py`.
+This installs the CPU build of PyTorch, so YOLOv8-Pose runs on the CPU (several seconds per video for feature extraction).
+To use an NVIDIA GPU, replace it with a CUDA build (this project uses `pip install --force-reinstall --no-deps torch torchvision --index-url https://download.pytorch.org/whl/cu128`) and pass `--device 0` to `build_dataset.py`, `measure_latency.py` and `evaluate_live.py`.
 TensorFlow on native Windows is CPU-only, but the LSTM is small enough that this does not matter.
 
 `yolov8n-pose.pt` is downloaded automatically on first use if it is missing.
@@ -43,39 +43,69 @@ yolov8n-pose.pt
 | 4 | `python evaluate.py` | **Table IV** `results/table_iv.md`, **Figs. 4–5** `results/confusion_*.png` |
 | 5 | `python measure_latency.py` | **Table V** `results/table_v.md` |
 | 6 | `python environment_report.py` | **Table III** `results/table_iii.md` |
+| 7 | `python evaluate_live.py --device 0` | Live-mode results `results/table_live.md` (replays the 400 test videos through the live code) |
 
 Then `python app.py` and open http://127.0.0.1:5000.
 
 To check that everything runs before the full extraction, add `--limit 20` to step 1 and `--epochs 3` to step 2.
-On an RTX 2050 with `--device 0`, step 1 takes about 25 minutes for all 2,000 videos.
-`progress.ps1` shows how far it has got.
+On an RTX 2050 with `--device 0`, step 1 takes about 30 minutes for all 2,000 videos and step 7 about 21 minutes.
+`progress.ps1` shows how far step 1 has got.
+
+## Live monitoring (camera + microphone)
+
+The **LIVE MONITORING** page uses the laptop camera and microphone (`vds/live.py`):
+
+- Every frame goes through YOLOv8-Pose; the last 3 s of keypoints are kept with their timestamps.
+- Every 0.5 s, the 30 frames nearest the training sample times are taken, and the microphone audio recorded over the *same* 3 s is turned into 30 MFCC steps with the training code.
+- While the microphone hears sound (RMS ≥ `LIVE_MIC_MIN_RMS`), the pose + audio model answers; when the room is quiet, the pose-only model does.
+- The page shows the verdict, both models' probabilities, which model answered, a microphone level meter, and the frame rate. `/live?audio=0` turns the microphone off.
+
+On the development laptop (RTX 2050), live mode ran at 30 frames a second, the camera's limit, with about 20 ms of pose work per frame and about 10 ms for audio features and both models per prediction.
 
 ## Results (run of 4 Dec 2026)
 
-Table IV, held-out test videos (`results/table_iv.md`):
+Samples are 3-second windows taken every 0.5 s across each video (9,305 windows from 2,000 videos), the same windows the live mode sees. The test set is 400 held-out videos.
 
-| Model | Test clips | Accuracy | Precision | Recall | F1 | Balanced acc. |
+Table IV (`results/table_iv.md`):
+
+| Model | Test windows | Accuracy | Precision | Recall | F1 | Balanced acc. |
 |---|---|---|---|---|---|---|
-| Video-only (pose) | 190 | 90.00 | 90.12 | 97.99 | 93.89 | 79.48 |
-| Audio-only (MFCC) | 190 | 86.84 | 88.27 | 95.97 | 91.96 | 74.82 |
-| **Multimodal (pose + MFCC)** | 190 | **93.16** | **95.33** | 95.97 | **95.65** | **89.45** |
-| Video-only (pose), all clips | 400 | 86.00 | 81.03 | 94.00 | 87.04 | 86.00 |
-| Audio-only, RAVDESS emotion proxy (separate data) | 288 | 72.22 | 70.59 | 52.17 | 60.00 | 68.86 |
+| Video-only (pose) | 817 | 88.13 | 89.97 | 95.25 | 92.53 | 79.61 |
+| Audio-only (MFCC) | 817 | 84.82 | 88.01 | 93.03 | 90.45 | 75.01 |
+| **Multimodal (pose + MFCC)** | 817 | **94.00** | **96.49** | 95.72 | **96.10** | **91.95** |
+| Video-only (pose), all windows | 1,848 | 86.20 | 80.55 | 93.64 | 86.60 | 86.54 |
+| Audio-only, RAVDESS emotion proxy (separate data) | 288 clips | 72.22 | 70.59 | 52.17 | 60.00 | 68.86 |
 
-The first three rows use the same 190 clips, so they are a controlled comparison.
-On those clips, fusion cuts false alarms from 16 (video-only) and 19 (audio-only) to 7.
-Of the 41 NonViolence test clips, 34 are now classified correctly.
+The first three rows use the same 817 windows with sound, so they are a controlled comparison.
+Fusion cuts false alarms there from 67 (video-only) and 80 (audio-only) to 22.
+
+Live mode, the 400 test videos replayed through the live code (`results/table_live.md`):
+
+| | Pose only (camera only) | Live multimodal |
+|---|---|---|
+| 0.5 s updates right, windows with sound | 91.72% | **95.52%** |
+| 0.5 s updates right, all windows | 88.20% | **90.22%** |
+| Clips right (mean over the clip), clips with sound | 88.42% | **95.26%** |
+| Clips right, all 400 clips | 87.00% | **90.25%** |
+| Violent clips that raised an alert (≥ 85%) | 155 / 200 | **189 / 200** |
+| Non-violent clips that raised an alert | 25 / 200 | 27 / 200 |
 
 Table V, measured on 50 test videos (`results/table_v.md`):
 
 | Stage | Mean (ms) | Median (ms) |
 |---|---|---|
-| Pose extraction, 30 frames (RTX 2050) | 399.4 | 317.2 |
-| Audio extraction | 94.5 | 72.5 |
-| Classifier (CPU) | 4.9 | 4.9 |
-| End to end, per 3 s segment | 528.4 | 473.1 |
+| Pose extraction, 30 frames (RTX 2050) | 367.1 | 305.4 |
+| Audio extraction | 76.9 | 67.3 |
+| Classifier (CPU) | 3.8 | 3.6 |
+| End to end, per 3 s segment | 467.0 | 416.2 |
 
-So one 3-second segment is processed in about 0.5 s, roughly 6 times faster than real time.
+So one 3-second segment is processed in under 0.5 s, more than 6 times faster than real time.
+
+**Why sliding windows.**
+The first version trained on only the first 3 s of each video.
+Offline it looked fine, but replayed live, the multimodal model was right on 92.8% of first windows and only 63.8% of later ones: it had learned cues of clip openings.
+Trained on windows across the whole clip, it scores 93.1% and 96.7%.
+The first version's live results are kept in `results/*_v1_first_segment.*`.
 
 ## Method details the paper should state
 
@@ -83,7 +113,7 @@ So one 3-second segment is processed in about 0.5 s, roughly 6 times faster than
 MFCCs are computed from the clip's own soundtrack, averaged over the 1/30-segment window centred on each sampled frame. Pose and audio therefore describe the same moment (Section 3, Eq. 3). No audio is borrowed from another dataset.
 
 **Only clips with sound are used for the audio and multimodal comparison.**
-In the Real Life Violence Dataset, 699 of 1,000 Violence clips have usable sound in the analysed segment, but only 193 of 1,000 NonViolence clips do. Filling silent clips with zeros would let a model learn "silence = NonViolence", which is right about 75% of the time without learning anything about violence. So:
+In the Real Life Violence Dataset, 699 of 1,000 Violence clips have usable sound in their first 3 s, but only 193 of 1,000 NonViolence clips do. Filling silent clips with zeros would let a model learn "silence = NonViolence", which is right about 75% of the time without learning anything about violence. So:
 
 - The three Table IV models (video-only, audio-only, multimodal) are trained and tested on the **same** clips: those with a soundtrack.
 - That makes the comparison controlled, which Section 5.2 requires.
@@ -100,7 +130,7 @@ Stratified by video, `random_state=42`:
 With 2,000 videos that is 1,440 / 160 / 400.
 
 **Sampling.**
-Fixed 3-second segments (shorter clips use their full length), one per video by default (`config.py`). There are 30 evenly spaced sample times per segment, so frame spacing is the same for every clip whatever its frame rate.
+Fixed 3-second segments starting every 0.5 s across the clip, at most 20 per video (shorter clips use their full length; `config.py`). There are 30 evenly spaced sample times per segment, so frame spacing is the same for every clip whatever its frame rate. Overlapping segments share sample times, so each frame is run through YOLOv8-Pose only once. A window counts as having sound when its RMS is at least `SILENCE_RMS`.
 
 **Normalisation.**
 Pose x/y are divided by the frame size. Each feature is standardised with training-set statistics, so the MFCCs (c0 is in the hundreds) don't swamp the pose values.
@@ -119,8 +149,9 @@ vds/features.py   aligned pose + MFCC extraction for one segment
 vds/dataset.py    feature loading, split, normalisation
 vds/models.py     Table II LSTM; RAVDESS 1D CNN
 vds/metrics.py    accuracy, precision, recall, F1, confusion matrix
-build_dataset.py, train.py, evaluate.py, measure_latency.py,
-environment_report.py, ravdess_baseline.py, app.py
+vds/live.py       live detector: sliding window, microphone ring buffer, fusion
+download_data.py, build_dataset.py, train.py, evaluate.py, measure_latency.py,
+environment_report.py, ravdess_baseline.py, evaluate_live.py, app.py, progress.ps1
 ```
 
 The system flags footage for a person to review. It does not decide that violence happened.

@@ -12,8 +12,6 @@ The test videos are never used for training or early stopping.
 import csv
 import json
 
-import numpy as np
-
 from vds import config as C
 from vds.dataset import Normalizer, inputs_for, load_features, load_or_create_split, model_paths, select
 from vds.metrics import classification_metrics, plot_confusion
@@ -80,8 +78,9 @@ def main():
     if controlled:
         n = results[controlled[0]]["n"]
         lines.append("")
-        lines.append(f"The first three rows use the same {n} test clips (held-out videos that have a "
-                     "soundtrack), so they are a controlled comparison. Violence is the positive class.")
+        lines.append(f"Samples are 3 s windows taken every {C.SEGMENT_STRIDE_SECONDS} s across the held-out "
+                     f"test videos. The first three rows use the same {n} windows (those with usable sound), "
+                     "so they are a controlled comparison. Violence is the positive class.")
     (C.RESULTS_DIR / "table_iv.md").write_text("\n".join(lines) + "\n")
     print(f"\nWrote {C.RESULTS_DIR / 'table_iv.md'}")
 
